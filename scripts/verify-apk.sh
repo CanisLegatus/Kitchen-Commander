@@ -14,7 +14,10 @@ if grep -q "uses-permission: name='android.permission.INTERNET'" <<< "$badging";
     exit 1
 fi
 archive=$(unzip -Z1 "$apk")
-for item in lib/arm64-v8a/libonnxruntime.so lib/arm64-v8a/libsherpa-onnx-jni.so \
+test "$(grep -xc 'lib/arm64-v8a/libonnxruntime\.so' <<< "$archive")" -eq 1
+for item in lib/arm64-v8a/libonnxruntime.so lib/arm64-v8a/libonnxruntime4j_jni.so lib/arm64-v8a/libsherpa-onnx-jni.so \
+  assets/neural/intent.onnx assets/neural/vocab.txt assets/neural/model.properties \
+  assets/neural/prototypes.tsv assets/neural/directions.tsv assets/licenses/RuBERT-tiny-turbo.txt \
   assets/voice/asr/encoder.onnx assets/voice/asr/decoder.onnx assets/voice/asr/joiner.onnx assets/voice/asr/tokens.txt \
   assets/voice/silero.onnx assets/voice/tts/dmitri.onnx assets/voice/tts/tokens.txt \
   assets/voice/tts/denis/denis.onnx assets/voice/tts/denis/tokens.txt assets/voice/tts/denis/MODEL_CARD \

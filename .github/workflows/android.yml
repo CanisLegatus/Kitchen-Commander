@@ -30,11 +30,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Install Android SDK packages
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
-      - name: Verify voice assets and run tests
+      - name: Verify local models and run tests
         run: |
           python -m pip install sherpa-onnx==2.0.3
-          ./gradlew :app:prepareVoice
-          KC_VOICE_PYTHON="$(command -v python)" ./gradlew :shared:jvmTest :app:lintRelease
+          ./gradlew :app:prepareVoice :app:prepareNeural
+          KC_NEURAL_TEST=1 KC_VOICE_PYTHON="$(command -v python)" ./gradlew :shared:jvmTest :app:lintRelease
       - name: Build and verify APK
         env:
           TAG_BUILD: ${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -74,6 +74,7 @@ jobs:
             shared/build/test-results/jvmTest/
             app/build/reports/lint-results-release.*
             .cache/voice/smoke-report.json
+            .cache/rubert/output/model-report.json
           include-hidden-files: true
 
   device:

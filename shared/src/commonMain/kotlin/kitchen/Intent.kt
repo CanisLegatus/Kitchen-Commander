@@ -5,17 +5,17 @@ sealed interface Command {
     data class Timer(val action: Action, val name: String, val seconds: Long = 0) : Command
     data class Recipe(val name: String) : Command
     enum class Action { CANCEL, ADD, SUBTRACT, SET, PAUSE, RESUME, RESET, STATUS }
-    enum class Simple : Command { LIST, CANCEL_ALL, CONFIRM, HELP, REPEAT, STOP, NEXT, REPEAT_STEP, STOP_RECIPE, UNKNOWN }
+    enum class Simple : Command { LIST, CANCEL_ALL, CONFIRM, HELP, REPEAT, STOP, NEXT, REPEAT_STEP, STOP_RECIPE, WAIT, UNKNOWN }
 }
 
 object Intent {
     private val units = mapOf(
         "секунд" to 1L, "секунда" to 1L, "секунды" to 1L, "секунду" to 1L, "сек" to 1L,
         "минут" to 60L, "минута" to 60L, "минуты" to 60L, "минуту" to 60L, "мин" to 60L, "минутку" to 60L,
-        "час" to 3600L, "часа" to 3600L, "часов" to 3600L, "часик" to 3600L,
+        "час" to 3600L, "часа" to 3600L, "часов" to 3600L, "часик" to 3600L, "секундочку" to 1L, "секундку" to 1L, "минутки" to 60L,
     )
     private val numbers = mapOf(
-        "ноль" to 0, "один" to 1, "одна" to 1, "одну" to 1, "два" to 2, "две" to 2,
+        "ноль" to 0, "один" to 1, "одна" to 1, "одну" to 1, "два" to 2, "две" to 2, "пару" to 2, "пара" to 2, "двух" to 2,
         "три" to 3, "четыре" to 4, "пять" to 5, "шесть" to 6, "семь" to 7, "восемь" to 8,
         "девять" to 9, "десять" to 10, "одиннадцать" to 11, "двенадцать" to 12,
         "тринадцать" to 13, "четырнадцать" to 14, "пятнадцать" to 15, "шестнадцать" to 16,
@@ -101,8 +101,9 @@ object Intent {
         else short.drop(difference) == long.drop(difference + 1)
     }
 
-    private val implicitOne = setOf("час", "часик", "минуту", "минутку", "секунду")
-    private val halfUnits = mapOf("полчаса" to 1800L, "полминуты" to 30L, "полторы минуты" to 90L)
+    private val implicitOne = setOf("час", "часик", "минуту", "минутку", "секунду", "секундку", "секундочку")
+    private val halfUnits = mapOf("полчаса" to 1800L, "полминуты" to 30L, "полторы минуты" to 90L, "полторы минутки" to 90L,
+        "полтора часа" to 5400L, "четверть часа" to 900L)
     private data class Duration(val start: Int, val seconds: Long)
     private fun duration(words: List<String>): Duration? {
         for (start in words.indices) {
@@ -180,11 +181,11 @@ object Intent {
     private val indirectSpeech = Regex("(?:^| )(?:не|нет|нельзя|якобы|цитата|сказал[аи]?|говорил[аи]?|попросил[аи]?|скажи)(?= |$)")
     private fun hasIndirectSpeech(phrase: String) = indirectSpeech.containsMatchIn(phrase)
 
-    private fun clean(text: String) = normalize(text).replace(courtesy, " ").split(' ')
+    internal fun clean(text: String) = normalize(text).replace(courtesy, " ").split(' ')
         .filter { it.isNotEmpty() && it !in fillers }.distinctAdjacent().joinToString(" ")
 
     private fun List<String>.distinctAdjacent() = filterIndexed { index, word -> word != getOrNull(index - 1) }
-    private fun explicitCommand(text: String): Boolean {
+    internal fun explicitCommand(text: String): Boolean {
         val phrase = clean(text)
         return phrase in simplePhrases || (starts + recipeStarts + actions.map { it.first }).any { phrase.startsWith("$it ") }
     }
@@ -265,6 +266,23 @@ object Intent {
         return timerStart(words.take(time.start).joinToString(" ").removeSuffix(" на").takeUnless { it == "на" }.orEmpty(), time)
     }
 
+    internal data class SpokenDuration(val first: Int, val end: Int, val seconds: Long)
+
+    internal fun spokenDurations(words: List<String>): List<SpokenDuration> = buildList {
+        var end = words.size
+        while (end > 0) {
+            val endIndex = end
+            val start = (endIndex - 12).coerceAtLeast(0)
+            val match = duration(words.subList(start, endIndex))
+            if (match == null) {
+                end--
+            } else {
+                end = start + match.start
+                add(SpokenDuration(end, endIndex, match.seconds))
+            }
+        }
+    }.asReversed()
+
     private fun timerStart(name: String, time: Duration): Command {
         if (name.startsWith("не ") || name == "не" || name.split(' ').size > 5) return Command.Simple.UNKNOWN
         val corrected = when (name) {
@@ -276,7 +294,7 @@ object Intent {
 
     fun nameKey(name: String): String = normalize(name).split(' ').joinToString(" ") { word ->
         when (word) {
-            "пельмешки", "пельмешкам", "пельмешек", "пельменям", "пельменей", "пельмени",
+            "пельмешки", "пельмешкам", "пельмешек", "пельмешками", "пельменям", "пельменей", "пельмени",
             "пелешки", "пелмешки", "пемешки", "пельешки" -> "пельмен"
             "макароны", "макаронам", "макарон", "макаронами" -> "макарон"
             "курица", "курице", "курицу", "курицы" -> "куриц"

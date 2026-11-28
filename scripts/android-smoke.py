@@ -61,6 +61,18 @@ def text(value, timeout=40, prefix=False):
 def tap(value):
     tap_node(text(value))
 
+def scroll_to(value):
+    dimensions = list(re.finditer(r"(\d+)x(\d+)", adb("shell", "wm", "size")))[-1]
+    width, height = map(int, dimensions.groups())
+    for _ in range(6):
+        node = next((item for item in window().iter("node")
+                     if item.get("package") == package and item.get("text") == value), None)
+        if node is not None:
+            return node
+        adb("shell", "input", "swipe", str(width // 2), str(height * 3 // 4),
+            str(width // 2), str(height * 2 // 5), "350")
+    raise RuntimeError(f"Settings field not found: {value!r}")
+
 def type_text(value):
     adb("shell", "input", "text", value)
 
@@ -115,6 +127,9 @@ try:
     voice_log = adb("logcat", "-d", "-s", "KitchenCommander:I")
     assert "first response played=true" in voice_log
     assert "Voice pitch applied: 0.9" in voice_log
+    until(lambda: "RuBERT ONNX session ready" in adb("logcat", "-d", "-s", "KitchenCommander:I"),
+          description="the RuBERT ONNX session in Hybrid")
+    print("PASS: Android loaded the RuBERT ONNX session in Hybrid")
     capture("kitchen-screen.png")
     (output / "memory.txt").write_text(adb("shell", "dumpsys", "meminfo", package))
     adb("shell", "input", "keyevent", "KEYCODE_HOME")
@@ -154,6 +169,21 @@ try:
     adb("shell", "am", "start", "-W", "-n", activity)
     text("Dumplings")
     print("PASS: command guide, foreground microphone recording with the display off, and restored timer")
+    tap("Настройки")
+    tap_node(scroll_to("Проверить фразу"))
+    type_text("conversation")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    tap_node(scroll_to("Сравнить движки"))
+    def neural_result():
+        return any((node.get("text") or "").startswith("BERT · ") and node.get("text") != "BERT · —"
+                   for node in window().iter("node") if node.get("package") == package)
+    # The results are below the input button in the settings scroll area.
+    dimensions = list(re.finditer(r"(\d+)x(\d+)", adb("shell", "wm", "size")))[-1]
+    width, height = map(int, dimensions.groups())
+    adb("shell", "input", "swipe", str(width // 2), str(height * 3 // 4),
+        str(width // 2), str(height // 2), "350")
+    until(neural_result, description="an inference result from the text diagnostic")
+    print("PASS: Android ran RuBERT inference from the text diagnostic")
 except Exception:
     try:
         capture("failure.png")

@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -88,6 +89,8 @@ data class KitchenActions(
     val testWake: (String) -> Unit,
     val cancelWake: () -> Unit,
     val previewVoice: () -> Unit,
+    val testIntent: (String) -> Unit,
+    val resetNeuralStats: () -> Unit,
 )
 
 private val night = darkColorScheme(
@@ -226,11 +229,17 @@ private fun SessionPanel(state: KitchenState, actions: KitchenActions) {
                     color = colors.onPrimaryContainer, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 MicrophoneLevel(if (active) state.level else 0f, colors.onPrimaryContainer)
             }
+            IntentIndicator(state)
             Text(when {
                 state.voiceFeedback.isNotBlank() -> state.voiceFeedback
                 state.voice == VoiceState.COMMAND_LISTENING -> "Говори команду."
+                state.lastCommand != null -> "«${state.lastCommand.raw}»"
                 else -> state.phrase.ifBlank { "Скажи «${state.preferences.wakeLabel}, макароны на две минуты»" }
             }, color = colors.onPrimaryContainer, style = MaterialTheme.typography.bodyLarge)
+            state.lastCommand?.let {
+                Text("${it.route} → ${it.outcome}", style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onPrimaryContainer)
+            }
             Button(actions.session, Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
                 Text(stringResource(if (state.session) Res.string.stop_session else Res.string.start_session))
             }
@@ -369,6 +378,7 @@ private fun Journal(state: KitchenState, actions: KitchenActions) {
     state.journal.forEach {
         Text(actions.formatTime(it.at), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         Text(it.text)
+        it.trace?.let { trace -> TraceDetails(trace) }
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
     }
 }
@@ -379,6 +389,8 @@ private fun SettingsPanel(state: KitchenState, device: DeviceStatus, actions: Ki
     Text(stringResource(Res.string.settings), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
     FilledTonalButton(openGuide) { Text("Голосовые команды") }
     WakeSettings(state, actions)
+    HorizontalDivider()
+    NeuralSettings(state, actions)
     HorizontalDivider()
     Text("Режим общения", fontWeight = FontWeight.Bold)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -497,3 +509,133 @@ private fun VoiceGuide(wake: String, back: () -> Unit) {
     }
     Text("При совпадении названий Коммандер спросит номер таймера. Для своего слова активации есть проверка в настройках.")
 }
+
+@Composable
+private fun IntentIndicator(state: KitchenState) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val color = MaterialTheme.colorScheme.onPrimaryContainer
+        if (state.analyzing) {
+            CircularProgressIndicator(Modifier.size(16.dp), color = color, strokeWidth = 2.dp)
+        } else {
+            Canvas(Modifier.size(16.dp)) {
+                val points = listOf(Offset(size.width * 0.18f, center.y), Offset(center.x, size.height * 0.2f),
+                    Offset(center.x, size.height * 0.8f), Offset(size.width * 0.82f, center.y))
+                drawLine(color, points[0], points[1], 1.dp.toPx())
+                drawLine(color, points[0], points[2], 1.dp.toPx())
+                drawLine(color, points[1], points[3], 1.dp.toPx())
+                drawLine(color, points[2], points[3], 1.dp.toPx())
+                points.forEach { drawCircle(color, 1.6.dp.toPx(), it) }
+            }
+        }
+        Text(state.preferences.intentMode.label.uppercase(), style = MaterialTheme.typography.labelLarge, color = color)
+        if (state.analyzing) {
+            Text("Нейросетевой анализ", style = MaterialTheme.typography.labelMedium, color = color)
+        }
+    }
+    if (state.preferences.intentMode == IntentMode.BERT_ONLY && state.neuralStatus.status == ModelStatus.UNAVAILABLE) {
+        Text("Модель недоступна. Выбери другой режим в настройках.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun NeuralSettings(state: KitchenState, actions: KitchenActions) {
+    var input by rememberSaveable { mutableStateOf("") }
+    Text("Интеллектуальный движок", fontWeight = FontWeight.Bold)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        IntentMode.entries.forEach { mode ->
+            FilterChip(state.preferences.intentMode == mode, { actions.save(state.preferences.copy(intentMode = mode)) },
+                label = { Text(mode.label, fontSize = 12.sp) })
+        }
+    }
+    val description = when (state.preferences.intentMode) {
+        IntentMode.CLASSIC -> "Распознаёт команды по словарю и шаблонам."
+        IntentMode.HYBRID -> "Сначала проверяет шаблоны. BERT анализирует незнакомые и неоднозначные фразы."
+        IntentMode.BERT_ONLY -> "Экспериментальный режим. BERT определяет намерение каждой принятой фразы."
+    }
+    Text(description, style = MaterialTheme.typography.bodySmall)
+    val model = state.neuralStatus
+    Text("RuBERT-tiny-turbo INT8 · ${model.status.label}", fontWeight = FontWeight.Medium)
+    if (model.revision.isNotBlank()) {
+        val tenthsMj = model.bytes / 100_000
+        Text("Версия ${model.revision.take(12)} · ${tenthsMj / 10},${tenthsMj % 10} МБ",
+            style = MaterialTheme.typography.bodySmall)
+    }
+    model.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    val timing = state.lastInferenceMs?.let { "$it мс" } ?: "—"
+    Text("Запусков за сессию: ${state.neuralCalls} · Последний анализ: $timing")
+    TextButton(actions.resetNeuralStats, enabled = state.neuralCalls > 0) { Text("Сбросить статистику") }
+    OutlinedTextField(input, { input = it.take(256) }, Modifier.fillMaxWidth(), label = { Text("Проверить фразу") },
+        singleLine = true)
+    FilledTonalButton({ actions.testIntent(input) }, enabled = input.isNotBlank() && !state.testingPhrase) {
+        Text(if (state.testingPhrase) "Анализ…" else "Сравнить движки")
+    }
+    state.phraseTest?.let { (classic, bert) ->
+        Text("«${classic.raw}»", style = MaterialTheme.typography.bodySmall)
+        Text("Classic · ${classic.classic?.let(IntentKind::of)?.label ?: "—"}")
+        Text(classic.outcome, style = MaterialTheme.typography.bodySmall)
+        TraceDetails(classic)
+        Text("BERT · ${bert.neural?.first?.kind?.label ?: "—"}")
+        Text(bert.outcome, style = MaterialTheme.typography.bodySmall)
+        TraceDetails(bert)
+    }
+}
+
+@Composable
+private fun TraceDetails(trace: CommandTrace) {
+    var expanded by rememberSaveable(trace.raw, trace.mode) { mutableStateOf(false) }
+    TextButton({ expanded = !expanded }) { Text(if (expanded) "Свернуть" else "Подробности") }
+    if (!expanded) return
+    val neural = trace.neural
+    val lines = buildList {
+        add("ASR: ${trace.raw}")
+        add("Нормализовано: ${trace.normalized}")
+        add("Режим: ${trace.mode.label}")
+        trace.classic?.let { add("Classic: ${IntentKind.of(it).label} · ${argumentsLabel(it)}") }
+        trace.neuralReason?.let { add("Запуск BERT: $it") }
+        neural?.first?.let { add("Первое намерение: ${it.kind.label} · ${cosineLabel(it.similarity)}") }
+        neural?.second?.let { add("Второе намерение: ${it.kind.label} · ${cosineLabel(it.similarity)}") }
+        neural?.result?.command?.let { add("Аргументы: ${argumentsLabel(it)}") }
+        neural?.result?.reason?.let { add("Проверка: $it") }
+        neural?.milliseconds?.let { add("Длительность: $it мс") }
+        add("Итог: ${trace.outcome}")
+    }
+    lines.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+}
+
+private fun argumentsLabel(command: Command) = when (command) {
+    is Command.Start -> "${command.name} · ${spokenTime(command.seconds * 1000)}"
+    is Command.Timer -> command.name + if (command.seconds > 0) " · ${spokenTime(command.seconds * 1000)}" else ""
+    is Command.Recipe -> command.name
+    is Command.Simple -> "без аргументов"
+}
+
+private fun cosineLabel(value: Double): String {
+    val scaled = (kotlin.math.abs(value).coerceAtMost(1.0) * 1000).toInt()
+    val sign = if (value < 0) "−" else ""
+    return "$sign${scaled / 1000},${(scaled % 1000).toString().padStart(3, '0')}"
+}
+
+private val IntentKind.label: String
+    get() = when (this) {
+        IntentKind.START -> "Новый таймер"
+        IntentKind.ADD -> "Продление таймера"
+        IntentKind.SUBTRACT -> "Сокращение таймера"
+        IntentKind.SET -> "Установка времени"
+        IntentKind.PAUSE -> "Пауза таймера"
+        IntentKind.RESUME -> "Возобновление таймера"
+        IntentKind.RESET -> "Перезапуск таймера"
+        IntentKind.STATUS -> "Остаток времени"
+        IntentKind.CANCEL -> "Отмена таймера"
+        IntentKind.LIST -> "Список таймеров"
+        IntentKind.CANCEL_ALL -> "Отмена всех таймеров"
+        IntentKind.RECIPE -> "Запуск рецепта"
+        IntentKind.STOP_RECIPE -> "Отмена рецепта"
+        IntentKind.NEXT -> "Следующий шаг"
+        IntentKind.CONFIRM -> "Подтверждение"
+        IntentKind.WAIT -> "Отложить продолжение"
+        IntentKind.REPEAT_STEP -> "Повтор шага"
+        IntentKind.REPEAT -> "Повтор ответа"
+        IntentKind.HELP -> "Справка"
+        IntentKind.STOP -> "Завершение сессии"
+        IntentKind.UNKNOWN -> "Неизвестно"
+    }

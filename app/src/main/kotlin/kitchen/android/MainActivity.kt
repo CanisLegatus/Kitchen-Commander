@@ -68,6 +68,8 @@ class MainActivity : ComponentActivity() {
             formatTime = { time.format(Date(it)) },
             testWake = ::testWake,
             cancelWake = { app.session?.cancelWakeTest() ?: core.cancelWakeTest() },
+            testIntent = app::testIntentPhrase,
+            resetNeuralStats = app.commander::resetNeuralStats,
             previewVoice = { app.session?.say("Так звучит мой голос с этими настройками.", false, null) },
         )
         setContent {

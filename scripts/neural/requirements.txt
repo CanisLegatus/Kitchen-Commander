@@ -1,0 +1,6 @@
+# Install torch==2.11.0 from https://download.pytorch.org/whl/cpu first.
+sentence-transformers==5.3.0
+transformers==4.57.6
+onnx==1.21.0
+onnxruntime==1.28.0
+numpy==2.4.3

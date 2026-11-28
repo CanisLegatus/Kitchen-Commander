@@ -39,7 +39,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 import kitchen.VoiceState
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,6 +46,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class KitchenSession : Service() {
     private val app get() = application as KitchenApp
@@ -101,6 +101,7 @@ class KitchenSession : Service() {
             } else startForeground(KitchenApp.SESSION_NOTICE_ID, notice)
             app.session = this
             core.session(!testOnly)
+            app.updateNeuralSession()
             if (testPhrase != null) {
                 core.voice(VoiceState.INITIALIZING)
                 requestWakeTest(testPhrase)
@@ -125,6 +126,7 @@ class KitchenSession : Service() {
             app.session = null
             core.updateWakeTest(WakeTestStatus.UNAVAILABLE)
             core.session(false)
+            app.updateNeuralSession()
             if (engineFailed) core.voice(VoiceState.ERROR)
         }
         app.handler.removeCallbacks(renewWakeLock)
@@ -486,27 +488,21 @@ class KitchenSession : Service() {
                     } finally {
                         stream.release()
                     }
-                    val handled = CompletableDeferred<Unit>()
-                    app.handler.post {
-                        try {
-                            if (app.session === this) {
-                                core.voice(VoiceState.PROCESSING)
-                                if (core.receivedWakeTest(text, speechStartedAt)) {
-                                    app.handler.removeCallbacks(wakeTestTimeout)
-                                    if (testOnly) stopSelf()
-                                } else if (!testOnly && core.state.value.wakeTest?.active != true) {
-                                    val timerCount = core.state.value.timers.size
-                                    core.heard(text, speechStartedAt)
-                                    if (BuildConfig.DEBUG && !power.isInteractive && core.state.value.timers.size > timerCount) {
-                                        Log.d("KitchenCommander", "Voice command started a timer with the screen off")
-                                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        if (app.session === this@KitchenSession) {
+                            core.voice(VoiceState.PROCESSING)
+                            if (core.receivedWakeTest(text, speechStartedAt)) {
+                                app.handler.removeCallbacks(wakeTestTimeout)
+                                if (testOnly) stopSelf()
+                            } else if (!testOnly && core.state.value.wakeTest?.active != true) {
+                                val timerCount = core.state.value.timers.size
+                                core.heardWithNeural(text, speechStartedAt, app.neural)
+                                if (BuildConfig.DEBUG && !power.isInteractive && core.state.value.timers.size > timerCount) {
+                                    Log.d("KitchenCommander", "Voice command started a timer with the screen off")
                                 }
                             }
-                        } finally {
-                            handled.complete(Unit)
                         }
                     }
-                    handled.await()
                     if (urgentQueue.isNotEmpty() || regularQueue.isNotEmpty()) break
                     state(VoiceState.IDLE)
                 }

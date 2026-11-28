@@ -4,7 +4,7 @@
 
 Kitchen Commander is an offline Russian voice assistant for cooking. Start a kitchen session, put the phone down, and run several named timers or follow a recipe by voice.
 
-[Download the signed Android ARM64 APK](https://github.com/CanisLegatus/Kitchen-Commander/releases/download/v0.1.3/Kitchen-Commander-v0.1.3-android-arm64.apk) · [Release and SHA-256](https://github.com/CanisLegatus/Kitchen-Commander/releases/tag/v0.1.3)
+[Download the signed Android ARM64 APK](https://github.com/CanisLegatus/Kitchen-Commander/releases/download/v0.2.0/Kitchen-Commander-v0.2.0-android-arm64.apk) · [Release and SHA-256](https://github.com/CanisLegatus/Kitchen-Commander/releases/tag/v0.2.0)
 
 ## What it does
 
@@ -12,7 +12,7 @@ Kitchen Commander is an offline Russian voice assistant for cooking. Start a kit
 - Walks through three included JSON recipes with spoken instructions, confirmations, and timed reminders.
 - Listens in the background during an active kitchen session, including when the screen is off, subject to Android microphone access and power management.
 - Supports two response styles, Commander and Classic, with a Russian Material 3 interface and a private in-memory event journal.
-- Runs Sherpa-ONNX transcription, Silero VAD and Piper speech synthesis on device. The APK includes the required models.
+- Runs Silero VAD, Russian Zipformer transcription, RuBERT-tiny-turbo intent detection, and Piper speech synthesis on device. The APK includes all four models.
 
 <img src="assets/android-kitchen-screen.webp" alt="Kitchen Commander running on an Android 15 emulator with two active timers" width="340">
 
@@ -30,6 +30,10 @@ Kitchen Commander is an offline Russian voice assistant for cooking. Start a kit
 - «Коммандер, закончили готовить». Сессия остановится, а активные таймеры продолжат отсчёт.
 
 Полный список есть в приложении в разделе **Настройки → Голосовые команды** и в [голосовом протоколе](docs/voice-protocol.md). Там же в настройках можно задать и проверить своё слово активации, изменить скорость и высоту голоса.
+
+В разделе **Настройки → Интеллектуальный движок** доступны три режима. В **Hybrid** сначала работают шаблоны, а BERT подключается к незнакомым и неоднозначным фразам. **Classic** использует шаблоны. Экспериментальный **BERT Only** определяет намерения принятых команд нейросетью. Источник и результат последней команды видны на главном экране, оценки и аргументы — в журнале. **Проверить фразу** сравнивает движки на введённом тексте без выполнения команды.
+
+Например, при работающем таймере «Пельмени» фраза «Коммандер, накинь пельмешкам ещё пару минут» может продлить его на две минуты. Если неясно, какой таймер или сколько времени имеется в виду, ассистент просит уточнение. [Результаты сравнения](docs/neural-intent.md).
 
 ## Troubleshooting
 

@@ -20,6 +20,11 @@ import android.provider.Settings
 import android.util.Log
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import kitchen.Commander
+import kitchen.IntentMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kitchen.CookingTimer
 import kitchen.KitchenClock
 import kitchen.KitchenOutput
@@ -63,7 +68,19 @@ class KitchenApp : Application(), KitchenOutput {
         }
         Commander(clock, TimerEngine(clock, store), recipes, this, readPreferences())
     }
+    private val neuralScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val neural by lazy { AndroidNeuralEngine(assets, neuralScope, commander::neuralStatus) }
     var session: KitchenSession? = null
+
+    fun updateNeuralSession() {
+        val state = commander.state.value
+        neural.retain(state.session && state.preferences.intentMode != IntentMode.CLASSIC)
+    }
+
+    fun testIntentPhrase(phrase: String) {
+        neuralScope.launch { commander.testPhrase(phrase, neural) }
+    }
+
     private var scheduled: Long? = null
     private val timerTick = Runnable {
         scheduled = null
@@ -76,6 +93,7 @@ class KitchenApp : Application(), KitchenOutput {
 
     override fun onCreate() {
         super.onCreate()
+        neural.publishStatus()
         val audio = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
         notices.createNotificationChannels(listOf(
             NotificationChannel(SESSION_CHANNEL, "Кухонная сессия", NotificationManager.IMPORTANCE_LOW),
@@ -101,15 +119,18 @@ class KitchenApp : Application(), KitchenOutput {
         wakePhrase = settings.getString("wakePhrase", "").orEmpty(),
         vad = settings.getFloat("vad", 0.5f),
         theme = enumValues<Theme>().firstOrNull { it.name == settings.getString("theme", "") } ?: Theme.SYSTEM,
+        intentMode = IntentMode.entries.firstOrNull { it.name == settings.getString("intentMode", "") } ?: IntentMode.HYBRID,
         speechVoice = SpeechVoice.entries.firstOrNull { it.name == settings.getString("speechVoice", "") } ?: SpeechVoice.DMITRI,
     )
 
     fun savePreferences(value: Preferences) {
         settings.edit().putString("personality", value.personality.name).putFloat("volume", value.volume)
             .putFloat("speed", value.speed).putFloat("pitch", value.pitch).putString("wakePhrase", value.wakePhrase)
-            .putFloat("vad", value.vad).putString("theme", value.theme.name).putString("speechVoice", value.speechVoice.name).apply()
+            .putFloat("vad", value.vad).putString("theme", value.theme.name).putString("speechVoice", value.speechVoice.name)
+            .putString("intentMode", value.intentMode.name).apply()
         val wakeChanged = value.wakePhrase != commander.state.value.preferences.wakePhrase
         commander.preferences(value)
+        updateNeuralSession()
         if (wakeChanged) session?.refreshNotice()
     }
 

@@ -35,6 +35,14 @@ sqldelight { databases { create("KitchenDb") { packageName.set("kitchen.db") } }
 compose.resources { packageOfResClass = "kitchen.resources" }
 
 tasks.withType<Test>().configureEach {
+    val neuralTest = providers.environmentVariable("KC_NEURAL_TEST").orElse("0")
+    inputs.property("neuralModelTest", neuralTest)
+    if (neuralTest.get() == "1") {
+        dependsOn(":app:prepareNeural")
+        val rubert = rootProject.layout.projectDirectory.dir(".cache/rubert/output")
+        inputs.files(rubert.file("held-out.tsv"), rubert.file("tokenizer.tsv"), rubert.file("scenarios.tsv"))
+        inputs.dir(rubert.dir("assets/neural"))
+    }
     val nativeVoice = providers.environmentVariable("KC_VOICE_PYTHON")
     inputs.property("nativeVoice", nativeVoice.isPresent)
     if (nativeVoice.isPresent) {

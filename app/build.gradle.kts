@@ -11,6 +11,15 @@ val prepareVoice by tasks.registering(Exec::class) {
     inputs.file(rootProject.file("scripts/prepare-voice.sh"))
     outputs.dir(voiceFiles)
 }
+val neuralFiles = rootProject.layout.projectDirectory.dir(".cache/rubert")
+val prepareNeural by tasks.registering(Exec::class) {
+    workingDir(rootProject.projectDir)
+    commandLine("bash", "scripts/prepare-neural.sh")
+    inputs.file(rootProject.file("scripts/prepare-neural.sh"))
+    inputs.dir(rootProject.file("scripts/neural"))
+    inputs.dir(rootProject.file("app/src/main/assets/recipes"))
+    outputs.dirs(neuralFiles.dir("output"), neuralFiles.dir("runtime"))
+}
 android {
     namespace = "kitchen.android"
     compileSdk = 35
@@ -37,6 +46,8 @@ android {
         }
     }
     sourceSets["main"].assets.srcDir(voiceFiles.dir("assets"))
+    sourceSets["main"].assets.srcDir(neuralFiles.dir("output/assets"))
+    sourceSets["main"].jniLibs.srcDir(neuralFiles.dir("runtime/jni"))
     androidResources { noCompress.add("onnx") }
     packaging.jniLibs.excludes.addAll(listOf("**/libsherpa-onnx-c-api.so", "**/libsherpa-onnx-cxx-api.so"))
     buildFeatures {
@@ -49,9 +60,10 @@ android {
     }
 }
 kotlin { jvmToolchain(17) }
-tasks.named("preBuild") { dependsOn(prepareVoice) }
+tasks.named("preBuild") { dependsOn(prepareVoice, prepareNeural) }
 dependencies {
     implementation(project(":shared"))
+    implementation(files(neuralFiles.file("runtime/classes.jar")).also { it.builtBy(prepareNeural) })
     implementation(files(voiceFiles.file("sherpa.aar")).also { it.builtBy(prepareVoice) })
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("app.cash.sqldelight:android-driver:2.1.0")

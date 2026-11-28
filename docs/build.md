@@ -1,13 +1,13 @@
 # Build and verify
 
-Install JDK 17, Bash, curl, tar with bzip2, coreutils, unzip, and Android SDK Platform 35 plus Build Tools 35.0.0. Set `ANDROID_HOME` or configure the SDK in Gradle. An NDK and CMake are optional because upstream supplies prebuilt Android libraries. The Gradle 8.10.2 wrapper checks the distribution's SHA-256.
+Install JDK 17, Python 3.12 with venv, Bash, curl, tar with bzip2, coreutils, unzip, and Android SDK Platform 35 plus Build Tools 35.0.0. Set `ANDROID_HOME` or configure the SDK in Gradle. An NDK and CMake are optional because upstream supplies prebuilt Android libraries. The Gradle 8.10.2 wrapper checks the distribution's SHA-256.
 
 ```sh
 ./gradlew :shared:jvmTest :app:lintRelease :app:assembleRelease
 scripts/verify-apk.sh app/build/outputs/apk/release/app-release.apk
 ```
 
-The first build pulls and checks five upstream archives/files. The generated bundle includes the quantized ASR encoder and joiner, the FP32 decoder, Silero INT8 VAD and two INT8 Piper voices. Archives stay in `.cache/downloads`. No downloads take place on the phone.
+The first build prepares and verifies the pinned Silero, Zipformer, Piper and RuBERT assets. The Python build environment, archive downloads and generated graphs stay under `.cache`. An existing Python environment with the pinned [export requirements](../scripts/neural/requirements.txt) can be selected with `KC_NEURAL_PYTHON`. The app works offline.
 
 ## Native inference smoke test
 
@@ -19,6 +19,15 @@ KC_VOICE_PYTHON="$PWD/.cache/voice-venv/bin/python" ./gradlew :shared:jvmTest
 ```
 
 The native test writes wave files and a JSON result to `.cache/voice`. It checks upstream recordings, and it uses the app's IPA frontend with the exact shipped model files to synthesize, segment, recognize and dispatch example commands. It measures Linux inference, distinct from real-time microphone capture and playback on Android.
+
+Run the verified RuBERT export, compare Kotlin token IDs with Sentence Transformers and exercise the three command routes on the independent text corpus.
+
+```sh
+./gradlew :app:prepareNeural
+KC_NEURAL_TEST=1 ./gradlew :shared:jvmTest
+```
+
+The model export writes a parity, accuracy and latency report to `.cache/rubert/output/model-report.json`. The JVM test writes the per-mode counts to its test report.
 
 To test on an x86_64 emulator, run `./gradlew -PkcAbi=x86_64 :app:assembleDebug` and `python3 scripts/android-smoke.py app/build/outputs/apk/debug/app-debug.apk .cache/android-smoke`.
 

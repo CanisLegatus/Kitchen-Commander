@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- Add RuBERT-tiny-turbo INT8 for local Russian intent recognition with Hybrid, Classic and experimental BERT Only modes.
+- Resolve durations, timer references, recipe replies and clarifications in shared Kotlin.
+- Show the active engine, inference activity, the outcome of the last command, and local diagnostics with text-only comparison.
+
 ## 0.1.3
 
 - Accept more natural Russian commands and optional filler words. Use recipe context to understand replies such as «Готова» and «Вода закипела».
