@@ -96,7 +96,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
-          pulseaudio --start --exit-idle-time=-1
+          audio_dir="$RUNNER_TEMP/kitchen-audio"
+          install -d -m 700 "$audio_dir"
+          pulseaudio -n --daemonize=yes --use-pid-file=no --exit-idle-time=-1 \
+            -L "module-native-protocol-unix socket=$audio_dir/native auth-anonymous=1"
+          export PULSE_SERVER="unix:$audio_dir/native"
+          echo "PULSE_SERVER=$PULSE_SERVER" >> "$GITHUB_ENV"
+          pactl info
           pactl load-module module-null-sink sink_name=kc_fixtures
           pactl load-module module-null-sink sink_name=kc_speakers
           pactl set-default-source kc_fixtures.monitor
