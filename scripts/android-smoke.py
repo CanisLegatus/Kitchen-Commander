@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Smoke-test the Compose UI and session service on a connected API 35 emulator."""
+import os
 import pathlib
 import re
 import subprocess
@@ -11,6 +12,11 @@ package = "io.github.canislegatus.kitchencommander"
 activity = f"{package}/kitchen.android.MainActivity"
 output = pathlib.Path(sys.argv[2])
 output.mkdir(parents=True, exist_ok=True)
+inject_audio = os.environ.get("KC_EMULATOR_AUDIO") == "1"
+
+def inject(index):
+    subprocess.run([sys.executable, "scripts/emulator-microphone.py",
+                    f".cache/voice/smoke-audio/sample-{index}.wav"], check=True, timeout=35)
 
 def adb(*args, timeout=30):
     return subprocess.check_output(["adb", *args], text=True, timeout=timeout)
@@ -31,9 +37,13 @@ def until(get, timeout=50, description="Android condition"):
         time.sleep(1)
     raise RuntimeError(f"Timed out waiting for {description}")
 
-def text(value, timeout=40):
+def text(value, timeout=40, prefix=False):
     def locate():
-        return next((node for node in window().iter("node") if node.get("text") == value), None)
+        for node in window().iter("node"):
+            label = node.get("text") or ""
+            if label.startswith(value) if prefix else label == value:
+                return node
+        return None
     return until(locate, timeout, repr(value))
 
 def tap(value):
@@ -80,7 +90,11 @@ try:
     tap("Проверить слово")
     text("Произнеси «Коммандер».", timeout=75)
     assert foreground()
-    tap("Отменить")
+    if inject_audio:
+        inject(3)
+        text("Слово распознано", prefix=True)
+    else:
+        tap("Отменить")
     until(lambda: not foreground())
     tap("Кухня")
     create("Pasta", "Секунды", 90)
@@ -101,12 +115,17 @@ try:
             lambda: "Microphone PCM frame received with screen off" in adb("logcat", "-d", "-s", "KitchenCommander:I"),
             timeout=25, description="PCM frames from the microphone with the display off",
         )
+        if inject_audio:
+            inject(0)
         until(lambda: "timer-" in adb("shell", "dumpsys", "notification"), timeout=110)
         assert foreground()
     finally:
         adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
         adb("shell", "wm", "dismiss-keyguard")
     adb("shell", "am", "start", "-W", "-n", activity)
+    if inject_audio:
+        text("Макароны")
+        print("PASS: voice command created a timer with the screen off")
     tap("Завершить сессию")
     until(lambda: not foreground())
     text("Микрофон выключен")
