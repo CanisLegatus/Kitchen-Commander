@@ -22,6 +22,7 @@ data class KitchenState(
     val session: Boolean = false,
     val level: Float = 0f,
     val phrase: String = "",
+    val voiceFeedback: String = "",
     val timers: List<CookingTimer> = emptyList(),
     val recipe: RecipeProgress? = null,
     val journal: List<JournalEntry> = emptyList(),
@@ -29,6 +30,7 @@ data class KitchenState(
 )
 
 interface KitchenOutput {
+    fun acknowledgeWake()
     fun say(text: String, urgent: Boolean = false, finished: (() -> Unit)? = null)
     fun timerFinished(timer: CookingTimer)
     fun timerScheduleChanged(next: Long?)
@@ -46,6 +48,7 @@ class Commander(
     val state = mutable.asStateFlow()
     private val recipe = RecipeEngine(clock, timers::start) { report(it) }
     private var listeningUntil = 0L
+    private var listeningSince = 0L
     private var confirmUntil = 0L
     private var lastReply = ""
     private var styleIndex = 0
@@ -53,9 +56,10 @@ class Commander(
     fun preferences(value: Preferences) { mutable.value = mutable.value.copy(preferences = value) }
     fun session(active: Boolean) {
         listeningUntil = 0
+        listeningSince = 0
         confirmUntil = 0
         disambiguation = null
-        mutable.value = mutable.value.copy(session = active, voice = if (active) VoiceState.INITIALIZING else VoiceState.OFFLINE, level = 0f)
+        mutable.value = mutable.value.copy(session = active, voice = if (active) VoiceState.INITIALIZING else VoiceState.OFFLINE, level = 0f, phrase = "", voiceFeedback = "")
     }
 
     fun voice(value: VoiceState, level: Float = 0f) {
@@ -67,21 +71,57 @@ class Commander(
         mutable.value = mutable.value.copy(journal = (listOf(JournalEntry(clock.wall(), text)) + mutable.value.journal).take(100))
     }
 
-    fun heard(text: String) {
-        if (!state.value.session || text.isBlank()) return
-        val activation = Intent.activation(text)
+    fun heard(text: String, speechStartedAt: Long = clock.elapsed()) {
+        if (!state.value.session) return
+        val hasFollowup = listeningUntil > listeningSince && speechStartedAt in listeningSince until listeningUntil
         val normalized = Intent.normalize(text)
-        val hasFollowup = clock.elapsed() < listeningUntil
-        val recipeCommand = recipe.progress() != null && normalized in setOf("готово", "следующий шаг", "повтори инструкцию", "отмени рецепт")
-        log("Фраза · $text")
-        if (activation == null && !hasFollowup && !recipeCommand) return
-        mutable.value = mutable.value.copy(phrase = text)
-        if (activation == "") {
-            prompt("Слушаю.")
+        if (normalized.isEmpty()) {
+            log("Речь обнаружена, распознавание вернуло пустую фразу.")
+            if (hasFollowup) prompt("Не удалось разобрать команду. Повтори, пожалуйста.")
+            else feedback("Не разобрал речь. Повтори фразу со словом «Коммандер».")
             return
         }
+
+        val activation = Intent.activation(text)
+        val command = Intent.parse(activation ?: normalized)
+        val recipeCommand = recipe.progress() != null && command in setOf(
+            Command.Simple.NEXT, Command.Simple.REPEAT_STEP, Command.Simple.STOP_RECIPE,
+        )
+        log("Фраза · $text")
+        if (activation == null && !hasFollowup && !recipeCommand) {
+            if (command != Command.Simple.UNKNOWN) {
+                mutable.value = mutable.value.copy(phrase = text)
+                feedback("Не услышал слово активации. Повтори со словом «Коммандер».")
+                log("Команда не принята · слово активации не распознано.")
+            }
+            return
+        }
+
+        mutable.value = mutable.value.copy(phrase = text, voiceFeedback = "")
+        if (activation == "") {
+            disambiguation = null
+            openCommandWindow(speechStartedAt)
+            output.acknowledgeWake()
+            return
+        }
+        if (activation == null && hasFollowup && followup(text)) return
+        disambiguation = null
         listeningUntil = 0
-        dispatch(Intent.parse(activation ?: normalized))
+        dispatch(command)
+    }
+
+    fun playbackFailed(text: String) {
+        log("Ответ без звука · $text")
+        feedback("Ответ без звука · $text")
+    }
+
+    private fun feedback(text: String) {
+        mutable.value = mutable.value.copy(voiceFeedback = text)
+    }
+
+    private fun openCommandWindow(startedAt: Long = clock.elapsed()) {
+        listeningSince = startedAt
+        listeningUntil = clock.elapsed() + 12000
     }
 
     fun startRecipe(value: Recipe) {
@@ -174,16 +214,15 @@ class Commander(
 
     private var disambiguation: Pair<Command.Timer, List<Long>>? = null
 
-    fun followup(text: String): Boolean {
+    private fun followup(text: String): Boolean {
         val pending = disambiguation ?: return false
-        disambiguation = null
-        if (clock.elapsed() >= listeningUntil) return false
         val normalized = Intent.normalize(text).removePrefix("номер ")
         val number = normalized.toIntOrNull() ?: pending.second.indices
             .firstOrNull { russianNumber(it + 1L) == normalized }?.plus(1) ?: return false
         val selected = pending.second.getOrNull(number - 1) ?: return false
         val timer = timers.active().firstOrNull { it.id == selected } ?: return false
         mutable.value = mutable.value.copy(phrase = text)
+        disambiguation = null
         log("Выбран таймер · ${timer.name}")
         listeningUntil = 0
         apply(timer, pending.first.action, pending.first.seconds)
@@ -230,10 +269,10 @@ class Commander(
     }
 
     private fun prompt(text: String) {
-        listeningUntil = clock.elapsed() + 18000
+        openCommandWindow()
         lastReply = text
         log(text)
-        output.say(text) { if (state.value.session) listeningUntil = clock.elapsed() + 12000 }
+        output.say(text) { if (state.value.session) openCommandWindow() }
     }
 
     private fun styled(classic: String, first: String, second: String): String =

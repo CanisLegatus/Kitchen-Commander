@@ -26,13 +26,15 @@ tts = sherpa.OfflineTts(sherpa.OfflineTtsConfig(model=sherpa.OfflineTtsModelConf
     vits=sherpa.OfflineTtsVitsModelConfig(
         model=str(assets / "tts/dmitri.onnx"),
         tokens=str(assets / "tts/tokens.txt"),
+        # Keep synthetic fixtures repeatable across smoke test runs.
+        noise_scale=0.0, noise_scale_w=0.0,
     ),
     num_threads=2,
 )))
 model_load_ms = round((time.perf_counter() - started) * 1000)
 vad_config = sherpa.VadModelConfig(silero_vad=sherpa.SileroVadModelConfig(
     model=str(assets / "silero.onnx"), threshold=0.5, min_silence_duration=0.43,
-    min_speech_duration=0.18, max_speech_duration=12,
+    min_speech_duration=0.12, max_speech_duration=12,
 ))
 
 def load_wav(path):
@@ -63,7 +65,8 @@ def decode(path):
             segment = vad.front
             lead = pcm[max(0, segment.start - 1600):segment.start]
             stream = asr.create_stream()
-            stream.accept_waveform(16000, lead + list(segment.samples))
+            tail = [0.0] * 1920 if len(segment.samples) < 16000 else []
+            stream.accept_waveform(16000, lead + list(segment.samples) + tail)
             asr.decode_stream(stream)
             decoded.append(stream.result.text)
             vad.pop()

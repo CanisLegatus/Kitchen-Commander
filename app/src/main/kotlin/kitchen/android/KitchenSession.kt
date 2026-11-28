@@ -31,6 +31,7 @@ import com.k2fsa.sherpa.onnx.VadModelConfig
 import kitchen.RussianSpeech
 import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 import kitchen.VoiceState
 import kotlinx.coroutines.CompletableDeferred
@@ -50,6 +51,7 @@ class KitchenSession : Service() {
     private val urgentQueue = LinkedBlockingDeque<Reply>()
     private val regularQueue = LinkedBlockingDeque<Reply>()
     private val lostFocus = AtomicBoolean(false)
+    private val wakeReplyAt = AtomicLong(0)
     private var wake: PowerManager.WakeLock? = null
     private var engineFailed = false
     private val renewWakeLock = object : Runnable {
@@ -100,7 +102,12 @@ class KitchenSession : Service() {
         super.onDestroy()
     }
 
+    fun acknowledgeWake() {
+        wakeReplyAt.set(SystemClock.elapsedRealtime() + WAKE_REPLY_DELAY_MS)
+    }
+
     fun say(text: String, urgent: Boolean, finished: (() -> Unit)?) {
+        wakeReplyAt.set(0)
         (if (urgent) urgentQueue else regularQueue).offer(Reply(text, urgent, finished))
     }
 
@@ -128,7 +135,7 @@ class KitchenSession : Service() {
                 val threshold = core.state.value.preferences.vad
                 val vad = Vad(assets, VadModelConfig(sileroVadModelConfig = SileroVadModelConfig(
                     model = "voice/silero.onnx", threshold = threshold, minSilenceDuration = 0.43f,
-                    minSpeechDuration = 0.18f, maxSpeechDuration = 12f,
+                    minSpeechDuration = 0.12f, maxSpeechDuration = MAX_SPEECH_SECONDS.toFloat(),
                 )))
                 try {
                     listen(asr, vad, tts, threshold) { failures = 0 }
@@ -189,7 +196,7 @@ class KitchenSession : Service() {
         if (minimum <= 0) throw AudioFailure("Формат записи недоступен ($minimum)")
         val recorder = try {
             AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum * 2, 8192))
+                AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum * 2, RATE * Short.SIZE_BYTES))
         } catch (e: RuntimeException) {
             throw AudioFailure("Не удалось открыть микрофон", e)
         }
@@ -204,13 +211,17 @@ class KitchenSession : Service() {
         val recorder = openMic()
         val pcm = ShortArray(WINDOW)
         val floats = FloatArray(WINDOW)
-        val lookback = SampleHistory(24 * WINDOW)
+        // VAD reports completed segments after the trailing silence. Keep
+        // their onset until then so the wake word can use the actual pre-roll.
+        val lookback = SampleHistory((MAX_SPEECH_SECONDS + 2) * RATE)
         var used = 0
         var chunks = 0
         var recording = false
         var silenced = false
         var firstReply = true
         var checkSilencedAt = 0L
+        var startedRecordingAt = 0L
+        var lastReadAt = 0L
         try {
             while (scope.isActive) {
                 val reply = urgentQueue.poll() ?: regularQueue.poll()
@@ -225,9 +236,12 @@ class KitchenSession : Service() {
                         Log.i("KitchenCommander", "Session audio initialized, first response played=$played")
                         firstReply = false
                     }
-                    if (!played && reply.urgent) {
-                        onMain { app.beep() }
-                        delay(2600)
+                    if (!played) {
+                        onMain { core.playbackFailed(reply.text) }
+                        if (reply.urgent) {
+                            onMain { app.beep() }
+                            delay(2600)
+                        }
                     }
                     onMain { reply.finished?.invoke() }
                     delay(120)
@@ -241,6 +255,8 @@ class KitchenSession : Service() {
                     recorder.startRecording()
                     if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw AudioFailure("Запись не запустилась")
                     recording = true
+                    startedRecordingAt = SystemClock.elapsedRealtime()
+                    lastReadAt = startedRecordingAt
                     checkSilencedAt = 0
                     state(if (silenced) VoiceState.PAUSED else VoiceState.IDLE)
                 }
@@ -249,6 +265,8 @@ class KitchenSession : Service() {
                     val dropped = recorder.activeRecordingConfiguration?.isClientSilenced == true
                     if (silenced != dropped) {
                         silenced = dropped
+                        startedRecordingAt = SystemClock.elapsedRealtime()
+                        lastReadAt = startedRecordingAt
                         used = 0
                         vad.reset()
                         lookback.clear()
@@ -257,15 +275,20 @@ class KitchenSession : Service() {
                 }
                 val count = recorder.read(pcm, used, WINDOW - used, AudioRecord.READ_NON_BLOCKING)
                 if (count < 0) throw AudioFailure("Сбой чтения ($count)")
+                val capturedAt = SystemClock.elapsedRealtime()
                 if (count == 0) {
+                    if (!silenced && capturedAt - lastReadAt >= AUDIO_STALL_MS) {
+                        throw AudioFailure("Микрофон перестал передавать звук")
+                    }
                     delay(12)
                     continue
                 }
+                lastReadAt = capturedAt
                 used += count
                 if (used < WINDOW) continue
                 used = 0
                 if (silenced) continue
-                healthy()
+                if (capturedAt - startedRecordingAt >= AUDIO_STALL_MS) healthy()
                 var energy = 0f
                 for (i in floats.indices) {
                     floats[i] = pcm[i] / 32768f
@@ -278,10 +301,14 @@ class KitchenSession : Service() {
                     val speech = vad.front()
                     vad.pop()
                     state(VoiceState.RECOGNIZING)
-                    val input = lookback.before(speech.start.toLong(), PRE_ROLL) + speech.samples
+                    val speechStartSample = speech.start.toLong()
+                    val elapsedSinceSpeechStarted = lookback.samplesSince(speechStartSample) * 1000 / RATE
+                    val speechStartedAt = (capturedAt - elapsedSinceSpeechStarted).coerceAtLeast(startedRecordingAt)
+                    val input = lookback.before(speechStartSample, PRE_ROLL) + speech.samples
+                    val samples = if (speech.samples.size < RATE) input.copyOf(input.size + SHORT_ASR_TAIL) else input
                     val stream = asr.createStream()
                     val text = try {
-                        stream.acceptWaveform(input, RATE)
+                        stream.acceptWaveform(samples, RATE)
                         asr.decode(stream)
                         asr.getResult(stream).text
                     } finally {
@@ -292,15 +319,17 @@ class KitchenSession : Service() {
                         try {
                             if (app.session === this) {
                                 core.voice(VoiceState.PROCESSING)
-                                if (!core.followup(text)) core.heard(text)
+                                core.heard(text, speechStartedAt)
                             }
                         } finally {
                             handled.complete(Unit)
                         }
                     }
                     handled.await()
+                    if (urgentQueue.isNotEmpty() || regularQueue.isNotEmpty()) break
                     state(VoiceState.IDLE)
                 }
+                wakeReply(vad)?.let(regularQueue::offer)
             }
         } catch (e: IllegalStateException) {
             throw AudioFailure("Аудиозахват прерван", e)
@@ -308,6 +337,17 @@ class KitchenSession : Service() {
             if (recording) runCatching { recorder.stop() }
             recorder.release()
         }
+    }
+
+    private fun wakeReply(vad: Vad): Reply? {
+        val deadline = wakeReplyAt.get()
+        if (deadline == 0L) return null
+        if (vad.isSpeechDetected()) {
+            wakeReplyAt.compareAndSet(deadline, 0)
+            return null
+        }
+        if (SystemClock.elapsedRealtime() < deadline || !wakeReplyAt.compareAndSet(deadline, 0)) return null
+        return Reply("Слушаю.", false, null)
     }
 
     private suspend fun speak(tts: OfflineTts, text: String): Boolean {
@@ -361,6 +401,7 @@ class KitchenSession : Service() {
                 written++
             }
         }
+        fun samplesSince(index: Long) = written - index.coerceIn(0, written)
         fun before(end: Long, length: Int): FloatArray {
             val safeEnd = end.coerceIn(0, written)
             val start = maxOf(0L, written - buffer.size, safeEnd - length)
@@ -374,6 +415,10 @@ class KitchenSession : Service() {
         private const val RATE = 16000
         private const val WINDOW = 512
         private const val PRE_ROLL = 1600
+        private const val SHORT_ASR_TAIL = 1920
+        private const val MAX_SPEECH_SECONDS = 12
+        private const val AUDIO_STALL_MS = 2500L
+        private const val WAKE_REPLY_DELAY_MS = 600L
         private const val WAKE_LEASE_MS = 30 * 60 * 1000L
         private const val WAKE_REFRESH_MS = 20 * 60 * 1000L
     }

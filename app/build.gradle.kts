@@ -18,8 +18,8 @@ android {
         applicationId = "io.github.canislegatus.kitchencommander"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = providers.gradleProperty("kitchenVersionCode").get().toInt()
+        versionName = providers.gradleProperty("kitchenVersionName").get()
         ndk { abiFilters.add(targetAbi.get()) }
     }
     val signingPath = providers.environmentVariable("KC_KEYSTORE").orNull
@@ -39,7 +39,10 @@ android {
     sourceSets["main"].assets.srcDir(voiceFiles.dir("assets"))
     androidResources { noCompress.add("onnx") }
     packaging.jniLibs.excludes.addAll(listOf("**/libsherpa-onnx-c-api.so", "**/libsherpa-onnx-cxx-api.so"))
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

@@ -147,13 +147,16 @@ class KitchenTest {
         commander.heard("Макароны на две минуты")
         assertTrue(timers.active().isEmpty())
         commander.heard("Командир")
-        assertEquals("Слушаю.", output.replies.last())
+        commander.voice(VoiceState.IDLE)
+        assertEquals(VoiceState.COMMAND_LISTENING, commander.state.value.voice)
+        assertTrue(output.replies.isEmpty())
+        assertEquals(1, output.wakeAcknowledgements)
         commander.heard("Макароны на две минуты")
         commander.heard("Коммандер, макароны на пять минут")
         assertEquals(2, timers.active().size)
         commander.heard("Коммандер, отмени макароны")
         assertEquals(2, timers.active().size)
-        assertTrue(commander.followup("номер два"))
+        commander.heard("номер два")
         assertEquals(120_000, timers.active().single().originalMs)
         commander.heard("Коммандер, отмени все таймеры")
         assertEquals(1, timers.active().size)
@@ -161,6 +164,39 @@ class KitchenTest {
         assertTrue(timers.active().isEmpty())
         commander.heard("Коммандер, закончили готовить")
         assertTrue(output.stopped)
+    }
+
+    @Test
+    fun aPausingSpeakerKeepsTheCommandWindowAndCanSeeMissedSpeech() {
+        val clock = Clock()
+        val engine = TimerEngine(clock, Store())
+        val output = Output()
+        val commander = Commander(clock, engine, emptyList(), output, Preferences())
+        commander.session(true)
+
+        commander.heard("Макароны на две минуты")
+        assertTrue(engine.active().isEmpty())
+        assertTrue(commander.state.value.voiceFeedback.contains("слово активации"))
+        commander.heard("")
+        assertTrue(commander.state.value.voiceFeedback.contains("Не разобрал речь"))
+
+        val wakeStart = clock.elapsed()
+        clock.advance(600)
+        commander.heard("Эй, команде", speechStartedAt = wakeStart)
+        assertTrue(output.replies.isEmpty())
+        commander.heard("Рис на одну минуту", speechStartedAt = wakeStart + 550)
+        assertEquals("рис", engine.active().single().name)
+
+        commander.heard("Коммандер")
+        clock.advance(11900)
+        val commandStart = clock.elapsed()
+        clock.advance(1200)
+        commander.heard("Макароны на две минуты", speechStartedAt = commandStart)
+        assertEquals(2, engine.active().size)
+        assertTrue(commander.state.value.voiceFeedback.isEmpty())
+
+        commander.playbackFailed("Макароны запущены.")
+        assertTrue(commander.state.value.voiceFeedback.contains("Макароны запущены"))
     }
 
     @Test
@@ -198,6 +234,8 @@ class KitchenTest {
         val urgent = mutableListOf<String>()
         val completed = mutableListOf<String>()
         var stopped = false
+        var wakeAcknowledgements = 0
+        override fun acknowledgeWake() { wakeAcknowledgements++ }
         override fun say(text: String, urgent: Boolean, finished: (() -> Unit)?) {
             replies.add(text)
             if (urgent) this.urgent.add(text)

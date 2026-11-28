@@ -126,6 +126,8 @@ class KitchenApp : Application(), KitchenOutput {
         commander.tick()
     }
 
+    override fun acknowledgeWake() { session?.acknowledgeWake() }
+
     override fun say(text: String, urgent: Boolean, finished: (() -> Unit)?) {
         val current = session
         if (current == null) {

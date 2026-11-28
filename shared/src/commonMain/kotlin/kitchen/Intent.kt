@@ -29,11 +29,21 @@ object Intent {
     fun normalize(text: String) = text.lowercase().replace('ё', 'е').replace(noise, " ")
         .trim().replace(Regex("\\s+"), " ")
 
+    private val wakeWords = setOf(
+        "коммандер", "командер", "командир", "коммандир", "командиры",
+        "командор", "коммандор", "командэр", "коммандэр", "командира", "таймер",
+    )
+    // Zipformer can drop the final sound on the short, standalone cue.
+    private val standaloneWakeVariants = setOf("команде", "комманде", "командэ", "коммандэ", "комадим", "комадия")
+    private val wakeFillers = setOf("эй", "ну", "окей")
+
     fun activation(text: String): String? {
         val phrase = normalize(text)
-        val word = phrase.substringBefore(' ')
-        if (word !in setOf("коммандер", "командер", "командир", "коммандир", "командиры", "таймер")) return null
-        val command = phrase.substringAfter(' ', "")
+        val candidate = if (phrase.substringBefore(' ') in wakeFillers) phrase.substringAfter(' ', "") else phrase
+        if (candidate in standaloneWakeVariants) return ""
+        val word = candidate.substringBefore(' ')
+        if (word !in wakeWords) return null
+        val command = candidate.substringAfter(' ', "")
         return if (word == "командир") command.removePrefix("в ") else command
     }
 

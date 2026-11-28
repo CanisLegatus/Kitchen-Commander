@@ -22,13 +22,15 @@ class NativeVoiceTest {
         val pronunciation = RussianSpeech(Files.readString(root.resolve("app/src/main/assets/voice/ru-ipa.tsv")))
         val expected = linkedMapOf(
             "Коммандер, макароны на две минуты!" to Command.Start("макароны", 120),
-            "Таймер, пельмешки на десять минут!" to Command.Start("пельмешки", 600),
+            "Таймер, пельмени на десять минут!" to Command.Start("пельмени", 600),
             "Коммандер, закончили готовить!" to Command.Simple.STOP,
         )
+        val wakeOnly = "Коммандер!"
+        val audioPhrases = expected.keys + wakeOnly
         val process = ProcessBuilder(python, root.resolve("scripts/smoke-voice.py").toString(), voice.toString())
             .redirectError(ProcessBuilder.Redirect.INHERIT).start()
         process.outputStream.bufferedWriter().use {
-            it.write(Json.encodeToString(expected.keys.associateWith(pronunciation::phonemes)))
+            it.write(Json.encodeToString(audioPhrases.associateWith(pronunciation::phonemes)))
         }
         val report = process.inputStream.bufferedReader().use { it.readText() }
         assertEquals(0, process.waitFor(), report)
@@ -36,12 +38,13 @@ class NativeVoiceTest {
         val data = Json.parseToJsonElement(report).jsonObject
         assertTrue(data.getValue("upstream").jsonArray.size >= 2)
         val commands = data.getValue("commands").jsonArray
-        assertEquals(expected.size, commands.size)
+        assertEquals(audioPhrases.size, commands.size)
         commands.forEach { entry ->
             val item = entry.jsonObject
             val phrase = item.getValue("phrase").jsonPrimitive.content
             val transcript = item.getValue("transcript").jsonPrimitive.content
-            assertEquals(expected[phrase], Intent.activation(transcript)?.let(Intent::parse), transcript)
+            if (phrase == wakeOnly) assertEquals("", Intent.activation(transcript), transcript)
+            else assertEquals(expected[phrase], Intent.activation(transcript)?.let(Intent::parse), transcript)
         }
 
         var now = 1000L
@@ -58,7 +61,9 @@ class NativeVoiceTest {
         val output = mutableListOf<String>()
         val completed = mutableListOf<CookingTimer>()
         var stopped = false
+        var wakeAcknowledged = false
         val core = Commander(clock, TimerEngine(clock, store), emptyList(), object : KitchenOutput {
+            override fun acknowledgeWake() { wakeAcknowledged = true }
             override fun say(text: String, urgent: Boolean, finished: (() -> Unit)?) {
                 output.add(text)
                 finished?.invoke()
@@ -69,12 +74,16 @@ class NativeVoiceTest {
         }, Preferences())
         core.session(true)
         commands.take(2).forEach { core.heard(it.jsonObject.getValue("transcript").jsonPrimitive.content) }
-        assertEquals(listOf("макароны", "пельмешки"), core.state.value.timers.map { it.name })
+        assertEquals(listOf("макароны", "пельмени"), core.state.value.timers.map { it.name })
         now += 120_000
         core.tick()
         assertEquals("макароны", completed.single().name)
         assertTrue(output.last().contains("Макароны"))
         core.heard(commands.last().jsonObject.getValue("transcript").jsonPrimitive.content)
+        core.voice(VoiceState.IDLE)
+        assertEquals(VoiceState.COMMAND_LISTENING, core.state.value.voice)
+        assertTrue(wakeAcknowledged)
+        core.heard(commands[2].jsonObject.getValue("transcript").jsonPrimitive.content)
         assertTrue(stopped)
     }
 }

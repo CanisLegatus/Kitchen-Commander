@@ -28,7 +28,7 @@ import java.util.Date
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as KitchenApp
-    private val device = mutableStateOf(DeviceStatus(false, false, false, false))
+    private val device = mutableStateOf(DeviceStatus(false, false, false, false, BuildConfig.VERSION_NAME))
     private val packageUri get() = Uri.parse("package:$packageName")
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
         val notifications = getSystemService(android.app.NotificationManager::class.java)
         device.value = DeviceStatus(
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
-            notifications.areNotificationsEnabled(), app.exactAllowed(), app.batteryExempt(),
+            notifications.areNotificationsEnabled(), app.exactAllowed(), app.batteryExempt(), BuildConfig.VERSION_NAME,
         )
     }
 

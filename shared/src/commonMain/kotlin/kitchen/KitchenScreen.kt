@@ -73,7 +73,7 @@ import kitchen.resources.timer_title
 import kitchen.resources.wake_hint
 import org.jetbrains.compose.resources.stringResource
 
-data class DeviceStatus(val microphone: Boolean, val notifications: Boolean, val exact: Boolean, val battery: Boolean)
+data class DeviceStatus(val microphone: Boolean, val notifications: Boolean, val exact: Boolean, val battery: Boolean, val version: String)
 
 data class KitchenActions(
     val session: () -> Unit,
@@ -220,8 +220,11 @@ private fun SessionPanel(state: KitchenState, actions: KitchenActions) {
                     color = colors.onPrimaryContainer, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 MicrophoneLevel(if (active) state.level else 0f, colors.onPrimaryContainer)
             }
-            Text(state.phrase.ifBlank { stringResource(Res.string.wake_hint) },
-                color = colors.onPrimaryContainer, style = MaterialTheme.typography.bodyLarge)
+            Text(when {
+                state.voiceFeedback.isNotBlank() -> state.voiceFeedback
+                state.voice == VoiceState.COMMAND_LISTENING -> "Говори команду."
+                else -> state.phrase.ifBlank { stringResource(Res.string.wake_hint) }
+            }, color = colors.onPrimaryContainer, style = MaterialTheme.typography.bodyLarge)
             Button(actions.session, Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
                 Text(stringResource(if (state.session) Res.string.stop_session else Res.string.start_session))
             }
@@ -399,5 +402,5 @@ private fun SettingsPanel(value: Preferences, device: DeviceStatus, actions: Kit
     HorizontalDivider()
     Text("Голосовые модели", fontWeight = FontWeight.Bold)
     Text("Sherpa-ONNX · Zipformer RU INT8 · Silero VAD INT8 · Piper Dmitri INT8")
-    Text("Версия 0.1.0", style = MaterialTheme.typography.bodySmall)
+    Text("Версия ${device.version}", style = MaterialTheme.typography.bodySmall)
 }
