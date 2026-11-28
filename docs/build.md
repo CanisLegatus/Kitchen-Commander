@@ -1,0 +1,29 @@
+# Build and verify
+
+Install JDK 17, Bash, curl, tar with bzip2, coreutils, unzip, and Android SDK Platform 35 plus Build Tools 35.0.0. Set `ANDROID_HOME` or configure the SDK in Gradle. An NDK and CMake are optional because upstream supplies prebuilt Android libraries. The Gradle 8.10.2 wrapper checks the distribution's SHA-256.
+
+```sh
+./gradlew :shared:jvmTest :app:lintRelease :app:assembleRelease
+scripts/verify-apk.sh app/build/outputs/apk/release/app-release.apk
+```
+
+The first build pulls and checks four upstream archives/files. The generated model bundle includes the quantized ASR encoder and joiner, the FP32 decoder, Silero INT8 VAD and the INT8 TTS. Archives stay in `.cache/downloads`. No downloads take place on the phone.
+
+## Native inference smoke test
+
+```sh
+./gradlew :app:prepareVoice
+python3 -m venv .cache/voice-venv
+.cache/voice-venv/bin/pip install sherpa-onnx==2.0.3
+KC_VOICE_PYTHON="$PWD/.cache/voice-venv/bin/python" ./gradlew :shared:jvmTest
+```
+
+The native test writes wave files and a JSON result to `.cache/voice`. It checks upstream recordings, and it uses the app's IPA frontend with the exact shipped model files to synthesize, segment, recognize and dispatch example commands. It measures Linux inference, distinct from real-time microphone capture and playback on Android.
+
+To test on an x86_64 emulator, run `./gradlew -PkcAbi=x86_64 :app:assembleDebug` and `python3 scripts/android-smoke.py app/build/outputs/apk/debug/app-debug.apk .cache/android-smoke`.
+
+## Signing and release
+
+Local builds without custom signing environment variables use the Android SDK debug key and are suitable for development. Set `KC_KEYSTORE`, `KC_STORE_PASSWORD`, `KC_KEY_ALIAS` and `KC_KEY_PASSWORD` to use a dedicated key. GitHub Actions uses the repository's encrypted `KC_KEYSTORE_BASE64` and `KC_STORE_PASSWORD` secrets on version tags. The First Contact signing certificate is self-signed for direct installation. Updates to an installed release need the same signing key.
+
+Tag builds run tests and APK validation before publishing; they upload the signed package and SHA-256 checksum. Inspect signature output with `apksigner verify --print-certs`.

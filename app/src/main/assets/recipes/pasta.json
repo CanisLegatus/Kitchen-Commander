@@ -1,0 +1,46 @@
+{
+  "id": "pasta",
+  "name": "Макароны",
+  "description": "Варка макарон до нужной мягкости.",
+  "steps": [
+    {
+      "type": "instruction",
+      "text": "Поставь на плиту кастрюлю с водой."
+    },
+    {
+      "type": "wait_confirmation",
+      "text": "Скажи «Готово», когда вода закипит."
+    },
+    {
+      "type": "instruction",
+      "text": "Аккуратно положи макароны в воду. Сверь время приготовления с упаковкой. Его можно изменить голосом."
+    },
+    {
+      "type": "wait_confirmation",
+      "text": "Скажи «Готово», когда пора запускать таймер."
+    },
+    {
+      "type": "start_timer",
+      "id": "cooking",
+      "name": "Макароны",
+      "duration_seconds": 480,
+      "events": [
+        {
+          "after_seconds": 60,
+          "message": "Перемешай макароны."
+        }
+      ]
+    },
+    {
+      "type": "wait_timer",
+      "timer_id": "cooking"
+    },
+    {
+      "type": "instruction",
+      "text": "Проверь готовность."
+    },
+    {
+      "type": "complete"
+    }
+  ]
+}

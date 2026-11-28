@@ -1,0 +1,125 @@
+name: Android build and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Verify voice assets and run tests
+        run: |
+          python -m pip install sherpa-onnx==2.0.3
+          ./gradlew :app:prepareVoice
+          KC_VOICE_PYTHON="$(command -v python)" ./gradlew :shared:jvmTest :app:lintRelease
+      - name: Build and verify APK
+        env:
+          TAG_BUILD: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          KC_KEYSTORE_BASE64: ${{ secrets.KC_KEYSTORE_BASE64 }}
+          KC_STORE_PASSWORD: ${{ secrets.KC_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ "$TAG_BUILD" = true ]; then
+            test -n "$KC_KEYSTORE_BASE64" && test -n "$KC_STORE_PASSWORD"
+            export KC_KEYSTORE="$RUNNER_TEMP/kitchen-release.p12"
+            export KC_KEY_ALIAS=kitchen
+            export KC_KEY_PASSWORD="$KC_STORE_PASSWORD"
+            umask 077
+            trap 'rm -f "$KC_KEYSTORE"' EXIT
+            printf '%s' "$KC_KEYSTORE_BASE64" | base64 -d > "$KC_KEYSTORE"
+          fi
+          ./gradlew :app:assembleRelease
+          scripts/verify-apk.sh app/build/outputs/apk/release/app-release.apk
+          mkdir -p dist
+          version=v0.1.0
+          if [ "$TAG_BUILD" = true ]; then
+            test "$GITHUB_REF_NAME" = "$version"
+          fi
+          apk="Kitchen-Commander-$version-android-arm64.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/$apk"
+          (cd dist && sha256sum "$apk" > "$apk.sha256")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-arm64
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-results
+          path: |
+            shared/build/test-results/jvmTest/
+            app/build/reports/lint-results-release.*
+            .cache/voice/smoke-report.json
+          include-hidden-files: true
+
+  device:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Enable KVM
+        run: sudo chmod a+rw /dev/kvm
+      - name: Build emulator APK
+        run: ./gradlew -PkcAbi=x86_64 :app:assembleDebug
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: true
+          script: python3 scripts/android-smoke.py app/build/outputs/apk/debug/app-debug.apk device-results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: android-emulator-results
+          path: device-results/
+
+  publish:
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: android-arm64
+          path: dist/
+      - name: Publish First Contact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check ./*.sha256)
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "Kitchen Commander v0.1.0 — First Contact" \
+              --notes "Первый открытый выпуск для Android ARM64. В APK входят все голосовые модели. Проверьте SHA-256 перед установкой." \
+              dist/*
+          fi

@@ -1,0 +1,46 @@
+{
+  "id": "eggs",
+  "name": "Варёные яйца",
+  "description": "Варка яиц вкрутую.",
+  "steps": [
+    {
+      "type": "instruction",
+      "text": "Поставь на плиту кастрюлю с водой."
+    },
+    {
+      "type": "wait_confirmation",
+      "text": "Скажи «Готово», когда вода закипит."
+    },
+    {
+      "type": "instruction",
+      "text": "Аккуратно положи яйца в воду. Сверь время приготовления с упаковкой. Его можно изменить голосом."
+    },
+    {
+      "type": "wait_confirmation",
+      "text": "Скажи «Готово», когда пора запускать таймер."
+    },
+    {
+      "type": "start_timer",
+      "id": "cooking",
+      "name": "Варёные яйца",
+      "duration_seconds": 600,
+      "events": [
+        {
+          "after_seconds": 60,
+          "message": "Подготовь миску с холодной водой."
+        }
+      ]
+    },
+    {
+      "type": "wait_timer",
+      "timer_id": "cooking"
+    },
+    {
+      "type": "instruction",
+      "text": "Проверь готовность."
+    },
+    {
+      "type": "complete"
+    }
+  ]
+}
