@@ -12,16 +12,11 @@ package = "io.github.canislegatus.kitchencommander"
 activity = f"{package}/kitchen.android.MainActivity"
 output = pathlib.Path(sys.argv[2])
 output.mkdir(parents=True, exist_ok=True)
-audio_sink = os.environ.get("KC_EMULATOR_AUDIO_SINK")
-inject_audio = audio_sink or os.environ.get("KC_EMULATOR_AUDIO") == "1"
+inject_audio = os.environ.get("KC_EMULATOR_AUDIO") == "1"
 
 def inject(index):
-    wav = f".cache/voice/smoke-audio/sample-{index}.wav"
-    if audio_sink:
-        command = ["paplay", f"--device={audio_sink}", wav]
-    else:
-        command = [sys.executable, "scripts/emulator-microphone.py", wav]
-    subprocess.run(command, check=True, timeout=35)
+    subprocess.run([sys.executable, "scripts/emulator-microphone.py",
+                    f".cache/voice/smoke-audio/sample-{index}.wav"], check=True, timeout=35)
 
 def adb(*args, timeout=30):
     return subprocess.check_output(["adb", *args], text=True, timeout=timeout)
