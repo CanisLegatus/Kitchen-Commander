@@ -14,6 +14,10 @@ Kitchen Commander is an offline Russian voice assistant for cooking. Start a kit
 - Supports two response styles, Commander and Classic, with a Russian Material 3 interface and a private in-memory event journal.
 - Runs Sherpa-ONNX transcription, Silero VAD and Piper speech synthesis on device. The APK includes the required models.
 
+<img src="assets/android-kitchen-screen.webp" alt="Kitchen Commander running on an Android 15 emulator with two active timers" width="340">
+
+[Release verification and performance report (Russian)](docs/delivery.md).
+
 ## Установка и голосовые команды
 
 Установи APK на Android 8.0 или новее (ARM64). При установке из браузера или файлового менеджера Android может попросить разрешить установку из этого источника. Открой приложение, нажми «Начать сессию», разреши микрофон и уведомления.
