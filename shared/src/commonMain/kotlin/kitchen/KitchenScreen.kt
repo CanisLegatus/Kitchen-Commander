@@ -1,0 +1,403 @@
+package kitchen
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kitchen.resources.Res
+import kitchen.resources.add_timer
+import kitchen.resources.empty_timers
+import kitchen.resources.journal
+import kitchen.resources.kitchen
+import kitchen.resources.recipes
+import kitchen.resources.settings
+import kitchen.resources.start_session
+import kitchen.resources.stop_session
+import kitchen.resources.timer_title
+import kitchen.resources.wake_hint
+import org.jetbrains.compose.resources.stringResource
+
+data class DeviceStatus(val microphone: Boolean, val notifications: Boolean, val exact: Boolean, val battery: Boolean)
+
+data class KitchenActions(
+    val session: () -> Unit,
+    val dispatch: (Command) -> Unit,
+    val startRecipe: (Recipe) -> Unit,
+    val changeTimer: (CookingTimer, Command.Action) -> Unit,
+    val save: (Preferences) -> Unit,
+    val exactSettings: () -> Unit,
+    val batterySettings: () -> Unit,
+    val permissionSettings: () -> Unit,
+    val formatTime: (Long) -> String,
+)
+
+private val night = darkColorScheme(
+    primary = Color(0xFF83EDB1), onPrimary = Color(0xFF003921),
+    primaryContainer = Color(0xFF164531), onPrimaryContainer = Color(0xFFC1FFDA),
+    secondary = Color(0xFFF1C170), secondaryContainer = Color(0xFF503A1C),
+    background = Color(0xFF111614), surface = Color(0xFF151B18),
+    surfaceContainer = Color(0xFF1C2520), surfaceContainerHigh = Color(0xFF242F29),
+    onBackground = Color(0xFFE4EBE5), onSurface = Color(0xFFE4EBE5),
+    onSurfaceVariant = Color(0xFFBACAC0), outlineVariant = Color(0xFF425248),
+)
+private val day = lightColorScheme(
+    primary = Color(0xFF14613D), onPrimary = Color.White,
+    primaryContainer = Color(0xFFC2EED2), onPrimaryContainer = Color(0xFF062C1A),
+    secondary = Color(0xFF805117), secondaryContainer = Color(0xFFF9DCAC),
+    background = Color(0xFFF3F7F3), surface = Color(0xFFFAFCF9),
+    surfaceContainer = Color(0xFFE9F0EA), surfaceContainerHigh = Color(0xFFE1ECE4),
+    onBackground = Color(0xFF15211A), onSurface = Color(0xFF18221B),
+    onSurfaceVariant = Color(0xFF405249), outlineVariant = Color(0xFFB9CBBE),
+)
+
+@Composable
+fun KitchenScreen(state: KitchenState, recipes: List<Recipe>, device: DeviceStatus, actions: KitchenActions) {
+    val dark = when (state.preferences.theme) {
+        Theme.SYSTEM -> isSystemInDarkTheme()
+        Theme.DARK -> true
+        Theme.LIGHT -> false
+    }
+    MaterialTheme(colorScheme = if (dark) night else day) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            var tab by rememberSaveable { mutableIntStateOf(0) }
+            var add by rememberSaveable { mutableStateOf(false) }
+            val wide = maxWidth >= 740.dp
+            val names = listOf(stringResource(Res.string.kitchen), stringResource(Res.string.recipes),
+                stringResource(Res.string.journal), stringResource(Res.string.settings))
+            Scaffold(containerColor = MaterialTheme.colorScheme.background, bottomBar = {
+                if (!wide) NavigationBar {
+                    names.forEachIndexed { index, name ->
+                        NavigationBarItem(tab == index, { tab = index }, { NavMark(index) }, label = { Text(name) })
+                    }
+                }
+            }) { padding ->
+                Row(Modifier.fillMaxSize().padding(padding)) {
+                    if (wide) NavigationRail {
+                        names.forEachIndexed { index, name ->
+                            NavigationRailItem(tab == index, { tab = index }, { NavMark(index) }, label = { Text(name) })
+                        }
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                        Column(
+                            Modifier.widthIn(max = 920.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            when (tab) {
+                                0 -> {
+                                    Text("Kitchen Commander", fontSize = 32.sp, lineHeight = 36.sp,
+                                        fontWeight = FontWeight.Black, letterSpacing = (-0.9).sp)
+                                    if (wide) Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                                        Column(Modifier.weight(0.9f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                            SessionPanel(state, actions)
+                                            state.recipe?.let { ProgressCard(it, state.timers, actions) }
+                                        }
+                                        Column(Modifier.weight(1.1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            Timers(state, actions) { add = true }
+                                        }
+                                    } else {
+                                        SessionPanel(state, actions)
+                                        Timers(state, actions) { add = true }
+                                        state.recipe?.let { ProgressCard(it, state.timers, actions) }
+                                    }
+                                }
+                                1 -> Recipes(state, recipes, actions)
+                                2 -> Journal(state, actions)
+                                3 -> SettingsPanel(state.preferences, device, actions)
+                            }
+                        }
+                    }
+                }
+            }
+            if (add) TimerDialog({ add = false }) { name, seconds ->
+                actions.dispatch(Command.Start(name, seconds))
+                add = false
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavMark(index: Int) {
+    val color = MaterialTheme.colorScheme.onSurface
+    Canvas(Modifier.size(21.dp)) {
+        val x = size.width
+        val y = size.height
+        val line = 2.dp.toPx()
+        fun stroke(x1: Float, y1: Float, x2: Float, y2: Float) =
+            drawLine(color, Offset(x1 * x, y1 * y), Offset(x2 * x, y2 * y), line, StrokeCap.Round)
+        when (index) {
+            0 -> {
+                drawCircle(color, x * 0.35f, style = androidx.compose.ui.graphics.drawscope.Stroke(line))
+                stroke(.5f,.49f,.5f,.29f)
+                stroke(.5f,.49f,.65f,.57f)
+            }
+            1 -> {
+                stroke(.18f,.23f,.82f,.23f)
+                stroke(.18f,.5f,.68f,.5f)
+                stroke(.18f,.77f,.82f,.77f)
+            }
+            2 -> {
+                stroke(.2f,.77f,.2f,.5f)
+                stroke(.4f,.77f,.4f,.3f)
+                stroke(.6f,.77f,.6f,.4f)
+                stroke(.8f,.77f,.8f,.18f)
+            }
+            else -> {
+                stroke(.15f,.28f,.85f,.28f)
+                stroke(.15f,.7f,.85f,.7f)
+                drawCircle(color, line, Offset(x * .35f, y * .28f))
+                drawCircle(color, line, Offset(x * .65f, y * .7f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionPanel(state: KitchenState, actions: KitchenActions) {
+    val colors = MaterialTheme.colorScheme
+    Card(shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = colors.primaryContainer)) {
+        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val active = state.voice in setOf(VoiceState.IDLE, VoiceState.COMMAND_LISTENING)
+                Box(Modifier.size(9.dp).background(if (active) colors.primary else colors.secondary, CircleShape))
+                Text(statusLabel(state.voice), Modifier.padding(start = 10.dp).weight(1f),
+                    color = colors.onPrimaryContainer, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                MicrophoneLevel(if (active) state.level else 0f, colors.onPrimaryContainer)
+            }
+            Text(state.phrase.ifBlank { stringResource(Res.string.wake_hint) },
+                color = colors.onPrimaryContainer, style = MaterialTheme.typography.bodyLarge)
+            Button(actions.session, Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
+                Text(stringResource(if (state.session) Res.string.stop_session else Res.string.start_session))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MicrophoneLevel(level: Float, color: Color) {
+    val smoothed by animateFloatAsState(level, label = "mic level")
+    Canvas(Modifier.size(58.dp, 27.dp).semantics { contentDescription = "Уровень микрофона" }) {
+        val pattern = listOf(.29f, .59f, .92f, .73f, .45f, .28f)
+        pattern.forEachIndexed { index, factor ->
+            val x = (index + 1) * size.width / 7
+            val height = size.height * (.12f + factor * .88f * smoothed)
+            drawLine(color, Offset(x, (size.height - height) / 2), Offset(x, (size.height + height) / 2), 3.dp.toPx(), StrokeCap.Round)
+        }
+    }
+}
+
+private fun statusLabel(state: VoiceState) = when (state) {
+    VoiceState.OFFLINE -> "Микрофон выключен"
+    VoiceState.INITIALIZING -> "Загружаю модели"
+    VoiceState.IDLE -> "Слушаю слово активации"
+    VoiceState.COMMAND_LISTENING -> "Слушаю команду"
+    VoiceState.RECOGNIZING -> "Распознаю речь"
+    VoiceState.PROCESSING -> "Обрабатываю команду"
+    VoiceState.RESPONDING -> "Коммандер говорит"
+    VoiceState.PAUSED -> "Микрофон на паузе"
+    VoiceState.ERROR -> "Ошибка голосового движка"
+    VoiceState.RECOVERING -> "Подключаю микрофон заново"
+}
+
+@Composable
+private fun Timers(state: KitchenState, actions: KitchenActions, add: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(Res.string.timer_title), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        FilledTonalButton(add, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(Res.string.add_timer)) }
+    }
+    if (state.timers.isEmpty()) Text(stringResource(Res.string.empty_timers), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    state.timers.forEach { timer ->
+        val remaining = timer.remaining(state.now)
+        val paused = timer.status == TimerStatus.PAUSED
+        val colors = MaterialTheme.colorScheme
+        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(timer.name.replaceFirstChar { it.uppercaseChar() }, Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(if (paused) "Пауза" else "Идёт", color = if (paused) colors.secondary else colors.primary)
+                }
+                Text(clockText(remaining), color = if (paused) colors.secondary else colors.onSurface,
+                    fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 43.sp, letterSpacing = (-2).sp)
+                LinearProgressIndicator(
+                    progress = { (remaining.toFloat() / timer.durationMs).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(), color = if (paused) colors.secondary else colors.primary,
+                    trackColor = colors.outlineVariant,
+                )
+                Row {
+                    TextButton({ actions.changeTimer(timer, if (paused) Command.Action.RESUME else Command.Action.PAUSE) }) {
+                        Text(if (paused) "Продолжить" else "Пауза")
+                    }
+                    TextButton({ actions.changeTimer(timer, Command.Action.CANCEL) }) { Text("Отменить") }
+                }
+            }
+        }
+    }
+}
+
+private fun clockText(ms: Long): String {
+    val seconds = (ms + 999) / 1000
+    val minutes = (seconds / 60 % 60).toString().padStart(2, '0')
+    val remainder = (seconds % 60).toString().padStart(2, '0')
+    return if (seconds >= 3600) "${seconds / 3600}:$minutes:$remainder" else "$minutes:$remainder"
+}
+
+@Composable
+private fun TimerDialog(dismiss: () -> Unit, create: (String, Long) -> Unit) {
+    var name by rememberSaveable { mutableStateOf("") }
+    var minutes by rememberSaveable { mutableStateOf("") }
+    var seconds by rememberSaveable { mutableStateOf("") }
+    val total = (minutes.toLongOrNull() ?: 0) * 60 + (seconds.toLongOrNull() ?: 0)
+    AlertDialog(onDismissRequest = dismiss, title = { Text("Новый таймер") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(name, { name = it.take(60) }, label = { Text("Название") }, singleLine = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(minutes, { minutes = it.filter(Char::isDigit).take(4) }, Modifier.weight(1f),
+                    label = { Text("Минуты") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                OutlinedTextField(seconds, { seconds = it.filter(Char::isDigit).take(2) }, Modifier.weight(1f),
+                    label = { Text("Секунды") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+            }
+        }
+    }, confirmButton = {
+        Button({ create(name.trim().ifBlank { "Таймер" }, total) }, enabled = total in 1..86400) { Text("Запустить") }
+    }, dismissButton = { TextButton(dismiss) { Text("Назад") } })
+}
+
+@Composable
+private fun Recipes(state: KitchenState, recipes: List<Recipe>, actions: KitchenActions) {
+    Text(stringResource(Res.string.recipes), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    state.recipe?.let { ProgressCard(it, state.timers, actions) }
+    recipes.forEach { recipe ->
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text(recipe.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(recipe.description)
+                TextButton({ actions.startRecipe(recipe) }, enabled = state.recipe == null) { Text("Начать рецепт") }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun ProgressCard(progress: RecipeProgress, timers: List<CookingTimer>, actions: KitchenActions) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(progress.recipe.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("Шаг ${progress.step} из ${progress.recipe.steps.size}")
+            LinearProgressIndicator(progress = { progress.step.toFloat() / progress.recipe.steps.size }, modifier = Modifier.fillMaxWidth())
+            Text(progress.instruction)
+            progress.nextMessage?.let { Text("Следующее напоминание · $it", style = MaterialTheme.typography.bodySmall) }
+            timers.filter { it.recipeId == progress.recipe.id }.forEach { Text("Таймер · ${it.name}") }
+            Row {
+                if (progress.waiting) Button({ actions.dispatch(Command.Simple.NEXT) }) { Text("Готово") }
+                TextButton({ actions.dispatch(Command.Simple.STOP_RECIPE) }) { Text("Отменить рецепт") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Journal(state: KitchenState, actions: KitchenActions) {
+    Text(stringResource(Res.string.journal), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    if (state.journal.isEmpty()) Text("После начала работы здесь появятся события.")
+    state.journal.forEach {
+        Text(actions.formatTime(it.at), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Text(it.text)
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+    }
+}
+
+@Composable
+private fun SettingsPanel(value: Preferences, device: DeviceStatus, actions: KitchenActions) {
+    Text(stringResource(Res.string.settings), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    Text("Режим общения", fontWeight = FontWeight.Bold)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Personality.entries.forEach {
+            FilterChip(value.personality == it, { actions.save(value.copy(personality = it)) },
+                label = { Text(if (it == Personality.COMMANDER) "Commander" else "Classic") })
+        }
+    }
+    Text("Громкость · ${(value.volume * 100).toInt()}%")
+    Slider(value.volume, { actions.save(value.copy(volume = it)) })
+    Text("Скорость речи · ${(value.speed * 100).toInt()}%")
+    Slider(value.speed, { actions.save(value.copy(speed = it)) }, valueRange = 0.75f..1.35f)
+    Text("Чувствительность микрофона · ${((1f - value.vad) * 100).toInt()}%")
+    Slider(1f - value.vad, { actions.save(value.copy(vad = 1f - it)) }, valueRange = 0.3f..0.65f)
+    Text("Тема", fontWeight = FontWeight.Bold)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Theme.entries.forEach {
+            val title = when (it) { Theme.SYSTEM -> "Системная"; Theme.LIGHT -> "Светлая"; Theme.DARK -> "Тёмная" }
+            FilterChip(value.theme == it, { actions.save(value.copy(theme = it)) }, label = { Text(title) })
+        }
+    }
+    HorizontalDivider()
+    Text("Диагностика", fontWeight = FontWeight.Bold)
+    Text("Микрофон · ${if (device.microphone) "разрешён" else "нет доступа"}")
+    Text("Уведомления · ${if (device.notifications) "включены" else "отключены"}")
+    TextButton(actions.permissionSettings) { Text("Разрешения приложения") }
+    Text("Точные будильники · ${if (device.exact) "разрешены" else "возможны задержки в фоне"}")
+    if (!device.exact) TextButton(actions.exactSettings) { Text("Настроить будильники") }
+    Text("Батарея · ${if (device.battery) "без оптимизации" else "системная оптимизация"}")
+    TextButton(actions.batterySettings) { Text("Настройки энергопотребления") }
+    HorizontalDivider()
+    Text("Голосовые модели", fontWeight = FontWeight.Bold)
+    Text("Sherpa-ONNX · Zipformer RU INT8 · Silero VAD INT8 · Piper Dmitri INT8")
+    Text("Версия 0.1.0", style = MaterialTheme.typography.bodySmall)
+}

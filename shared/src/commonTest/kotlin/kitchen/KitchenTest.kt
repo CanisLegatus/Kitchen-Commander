@@ -1,0 +1,210 @@
+package kitchen
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class KitchenTest {
+    @Test
+    fun understandsEveryVoiceCommand() {
+        val start = mapOf(
+            "макароны на две минуты" to Command.Start("макароны", 120),
+            "пельмешки — десять минут" to Command.Start("пельмешки", 600),
+            "поставь таймер для риса на пятнадцать минут" to Command.Start("риса", 900),
+            "засеки тридцать секунд" to Command.Start("Таймер", 30),
+            "курица, один час двадцать минут" to Command.Start("курица", 4800),
+            "овощи на 1 час 2 минуты 3 секунды" to Command.Start("овощи", 3723),
+        )
+        start.forEach { (text, command) -> assertEquals(command, Intent.parse(text), text) }
+        val timer = mapOf(
+            "отмени макароны" to Command.Timer(Command.Action.CANCEL, "макароны"),
+            "добавь пельмешкам две минуты" to Command.Timer(Command.Action.ADD, "пельмешкам", 120),
+            "убавь рису одну минуту" to Command.Timer(Command.Action.SUBTRACT, "рису", 60),
+            "приостанови курицу" to Command.Timer(Command.Action.PAUSE, "курицу"),
+            "продолжи курицу" to Command.Timer(Command.Action.RESUME, "курицу"),
+            "перезапусти макароны" to Command.Timer(Command.Action.RESET, "макароны"),
+            "сколько осталось макаронам" to Command.Timer(Command.Action.STATUS, "макаронам"),
+            "когда будут готовы пельмешки" to Command.Timer(Command.Action.STATUS, "пельмешки"),
+        )
+        timer.forEach { (text, command) -> assertEquals(command, Intent.parse(text), text) }
+        val simple = mapOf(
+            "какие таймеры активны" to Command.Simple.LIST, "что у нас готовится" to Command.Simple.LIST,
+            "отмени все таймеры" to Command.Simple.CANCEL_ALL, "да" to Command.Simple.CONFIRM,
+            "помощь" to Command.Simple.HELP, "повтори" to Command.Simple.REPEAT,
+            "закончили готовить" to Command.Simple.STOP, "готово" to Command.Simple.NEXT,
+            "следующий шаг" to Command.Simple.NEXT, "повтори инструкцию" to Command.Simple.REPEAT_STEP,
+            "отмени рецепт" to Command.Simple.STOP_RECIPE,
+        )
+        simple.forEach { (text, command) -> assertEquals(command, Intent.parse(text), text) }
+        assertEquals(Command.Recipe("пельмени"), Intent.parse("готовим пельмени"))
+        assertEquals("", Intent.activation("Командир!"))
+        assertEquals("макароны на две минуты", Intent.activation("Коммандер, макароны на две минуты!"))
+        assertEquals("пельмешки десять минут", Intent.activation("Таймер, пельмешки — десять минут!"))
+        assertNull(Intent.activation("привет, командер"))
+        assertEquals(Intent.nameKey("макароны"), Intent.nameKey("макаронам"))
+        assertEquals(Intent.nameKey("пельмешкам"), Intent.nameKey("пельмени"))
+        listOf("", "рис две", "пять", "отмени", "рыба ноль минут", "не ставь рыбу на пять минут",
+            "добавь макаронам пять", "макароны 2 минуты потом").forEach {
+            assertEquals(Command.Simple.UNKNOWN, Intent.parse(it), it)
+        }
+    }
+
+    @Test
+    fun timersSurviveClockChangeProcessRestartAndReboot() {
+        val clock = Clock()
+        val store = Store()
+        var timers = TimerEngine(clock, store)
+        val pasta = timers.start("макароны", 120)
+        val dumplings = timers.start("пельмешки", 600)
+        assertNotEquals(pasta.id, dumplings.id)
+        assertEquals(120_000 + clock.elapsed, timers.nextDeadline())
+        clock.advance(20_000)
+        val paused = timers.change(pasta, Command.Action.PAUSE, 0)
+        assertEquals(100_000, paused.remaining(clock.elapsed))
+        val added = timers.change(paused, Command.Action.ADD, 20)
+        assertEquals(120_000, added.remaining(clock.elapsed))
+        val decreased = timers.change(added, Command.Action.SUBTRACT, 10)
+        assertEquals(110_000, decreased.remaining(clock.elapsed))
+        clock.wall += 90_000
+        timers = TimerEngine(clock, store)
+        assertEquals(2, timers.active().size)
+        assertEquals(580_000, timers.active().last().remaining(clock.elapsed))
+        assertEquals(110_000, timers.active().first().remaining(clock.elapsed))
+        timers.change(timers.active().first(), Command.Action.RESUME, 0)
+        clock.advance(10_000)
+        clock.boot = "second"
+        clock.elapsed = 1_000
+        timers = TimerEngine(clock, store)
+        val running = timers.active().first()
+        assertEquals(100_000, running.remaining(clock.elapsed))
+        val reset = timers.change(running, Command.Action.RESET, 0)
+        assertEquals(120_000, reset.remaining(clock.elapsed))
+        clock.advance(120_000)
+        assertEquals(listOf(pasta.id), timers.due().map(CookingTimer::id))
+        assertTrue(timers.due().isEmpty())
+        timers.change(timers.active().single(), Command.Action.CANCEL, 0)
+        assertTrue(store.load().isEmpty())
+    }
+
+    @Test
+    fun timersWithSameDeadlineFinishIndependently() {
+        val clock = Clock()
+        val engine = TimerEngine(clock, Store())
+        val first = engine.start("А", 5)
+        val second = engine.start("Б", 5)
+        clock.advance(5000)
+        assertEquals(listOf(first.id, second.id), engine.due().map(CookingTimer::id))
+        assertNull(engine.nextDeadline())
+    }
+
+    @Test
+    fun recipeDelaysInstructionsAndWaitsForTheRightTimer() {
+        val clock = Clock()
+        val timers = TimerEngine(clock, Store())
+        val phrases = mutableListOf<String>()
+        val engine = RecipeEngine(clock, timers::start, { phrases.add(it) })
+        val unrelated = timers.start("Рис", 4)
+        engine.start(Recipe("pasta", "Макароны", "", listOf(
+            RecipeStep("instruction", text = "Вскипяти воду"),
+            RecipeStep("wait_confirmation", text = "Скажи готово"),
+            RecipeStep("start_timer", id = "cook", name = "Макароны", seconds = 10,
+                events = listOf(RecipeMessage(5, "Перемешай"))),
+            RecipeStep("schedule_message", after = 7, text = "Проверь"),
+            RecipeStep("wait_timer", timerId = "cook"),
+            RecipeStep("complete"),
+        )))
+        assertTrue(engine.progress()!!.waiting)
+        assertTrue(engine.confirm())
+        assertFalse(engine.confirm())
+        clock.advance(4000)
+        assertEquals(unrelated.id, timers.due().single().also(engine::timerEnded).id)
+        assertEquals("Перемешай", engine.progress()?.nextMessage)
+        engine.tick()
+        assertFalse("Перемешай" in phrases)
+        clock.advance(1000)
+        engine.tick()
+        assertTrue("Перемешай" in phrases)
+        clock.advance(2000)
+        engine.tick()
+        assertTrue("Проверь" in phrases)
+        clock.advance(3000)
+        timers.due().forEach(engine::timerEnded)
+        assertNull(engine.progress())
+        assertTrue(phrases.last().contains("завершён"))
+    }
+
+    @Test
+    fun activationFollowupAmbiguityAndCancelConfirmation() {
+        val clock = Clock()
+        val timers = TimerEngine(clock, Store())
+        val output = Output()
+        val commander = Commander(clock, timers, emptyList(), output, Preferences())
+        commander.session(true)
+        commander.heard("Макароны на две минуты")
+        assertTrue(timers.active().isEmpty())
+        commander.heard("Командир")
+        assertEquals("Слушаю.", output.replies.last())
+        commander.heard("Макароны на две минуты")
+        commander.heard("Коммандер, макароны на пять минут")
+        assertEquals(2, timers.active().size)
+        commander.heard("Коммандер, отмени макароны")
+        assertEquals(2, timers.active().size)
+        assertTrue(commander.followup("номер два"))
+        assertEquals(120_000, timers.active().single().originalMs)
+        commander.heard("Коммандер, отмени все таймеры")
+        assertEquals(1, timers.active().size)
+        commander.heard("подтверждаю")
+        assertTrue(timers.active().isEmpty())
+        commander.heard("Коммандер, закончили готовить")
+        assertTrue(output.stopped)
+    }
+
+    @Test
+    fun completionOutputsAnUrgentAnnouncement() {
+        val clock = Clock()
+        val timers = TimerEngine(clock, Store())
+        val output = Output()
+        val commander = Commander(clock, timers, emptyList(), output, Preferences(personality = Personality.CLASSIC))
+        commander.dispatch(Command.Start("рис", 10))
+        clock.advance(10_000)
+        commander.tick()
+        assertEquals(listOf("рис"), output.completed)
+        assertEquals(listOf("Рис — таймер завершён."), output.urgent)
+        assertIs<Command.Start>(Intent.parse("рис одна минута"))
+    }
+
+    private class Clock : KitchenClock {
+        var elapsed = 100_000L
+        var wall = 3_000_000L
+        override var boot = "first"
+        override fun elapsed() = elapsed
+        override fun wall() = wall
+        fun advance(ms: Long) { elapsed += ms; wall += ms }
+    }
+
+    private class Store : TimerStore {
+        private val data = linkedMapOf<Long, CookingTimer>()
+        override fun load() = data.values.toList()
+        override fun save(timer: CookingTimer) { data[timer.id] = timer }
+        override fun delete(id: Long) { data.remove(id) }
+    }
+
+    private class Output : KitchenOutput {
+        val replies = mutableListOf<String>()
+        val urgent = mutableListOf<String>()
+        val completed = mutableListOf<String>()
+        var stopped = false
+        override fun say(text: String, urgent: Boolean, finished: (() -> Unit)?) {
+            replies.add(text)
+            if (urgent) this.urgent.add(text)
+            finished?.invoke()
+        }
+        override fun timerFinished(timer: CookingTimer) { completed.add(timer.name) }
+        override fun timerScheduleChanged(next: Long?) = Unit
+        override fun stopSession() { stopped = true }
+    }
+}

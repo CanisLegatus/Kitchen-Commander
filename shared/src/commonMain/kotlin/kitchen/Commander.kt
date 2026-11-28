@@ -1,0 +1,244 @@
+package kitchen
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class VoiceState { OFFLINE, INITIALIZING, IDLE, COMMAND_LISTENING, RECOGNIZING, PROCESSING, RESPONDING, PAUSED, ERROR, RECOVERING }
+enum class Personality { COMMANDER, CLASSIC }
+enum class Theme { SYSTEM, LIGHT, DARK }
+
+data class Preferences(
+    val personality: Personality = Personality.COMMANDER,
+    val volume: Float = 0.9f,
+    val speed: Float = 1.05f,
+    val vad: Float = 0.5f,
+    val theme: Theme = Theme.SYSTEM,
+)
+
+data class JournalEntry(val at: Long, val text: String)
+data class KitchenState(
+    val now: Long,
+    val voice: VoiceState = VoiceState.OFFLINE,
+    val session: Boolean = false,
+    val level: Float = 0f,
+    val phrase: String = "",
+    val timers: List<CookingTimer> = emptyList(),
+    val recipe: RecipeProgress? = null,
+    val journal: List<JournalEntry> = emptyList(),
+    val preferences: Preferences = Preferences(),
+)
+
+interface KitchenOutput {
+    fun say(text: String, urgent: Boolean = false, finished: (() -> Unit)? = null)
+    fun timerFinished(timer: CookingTimer)
+    fun timerScheduleChanged(next: Long?)
+    fun stopSession()
+}
+
+class Commander(
+    private val clock: KitchenClock,
+    private val timers: TimerEngine,
+    val recipes: List<Recipe>,
+    private val output: KitchenOutput,
+    preferences: Preferences,
+) {
+    private val mutable = MutableStateFlow(KitchenState(now = clock.elapsed(), preferences = preferences))
+    val state = mutable.asStateFlow()
+    private val recipe = RecipeEngine(clock, timers::start) { report(it) }
+    private var listeningUntil = 0L
+    private var confirmUntil = 0L
+    private var lastReply = ""
+    private var styleIndex = 0
+
+    fun preferences(value: Preferences) { mutable.value = mutable.value.copy(preferences = value) }
+    fun session(active: Boolean) {
+        listeningUntil = 0
+        confirmUntil = 0
+        disambiguation = null
+        mutable.value = mutable.value.copy(session = active, voice = if (active) VoiceState.INITIALIZING else VoiceState.OFFLINE, level = 0f)
+    }
+
+    fun voice(value: VoiceState, level: Float = 0f) {
+        val display = if (value == VoiceState.IDLE && listeningUntil > clock.elapsed()) VoiceState.COMMAND_LISTENING else value
+        mutable.value = mutable.value.copy(voice = display, level = level)
+    }
+
+    fun log(text: String) {
+        mutable.value = mutable.value.copy(journal = (listOf(JournalEntry(clock.wall(), text)) + mutable.value.journal).take(100))
+    }
+
+    fun heard(text: String) {
+        if (!state.value.session || text.isBlank()) return
+        val activation = Intent.activation(text)
+        val normalized = Intent.normalize(text)
+        val hasFollowup = clock.elapsed() < listeningUntil
+        val recipeCommand = recipe.progress() != null && normalized in setOf("готово", "следующий шаг", "повтори инструкцию", "отмени рецепт")
+        log("Фраза · $text")
+        if (activation == null && !hasFollowup && !recipeCommand) return
+        mutable.value = mutable.value.copy(phrase = text)
+        if (activation == "") {
+            prompt("Слушаю.")
+            return
+        }
+        listeningUntil = 0
+        dispatch(Intent.parse(activation ?: normalized))
+    }
+
+    fun startRecipe(value: Recipe) {
+        if (recipe.progress() != null) {
+            report("Сначала заверши активный рецепт.")
+            return
+        }
+        log("Рецепт · ${value.name}")
+        recipe.start(value)
+        refresh()
+    }
+
+    fun dispatch(command: Command) {
+        tick()
+        if (command != Command.Simple.CONFIRM) confirmUntil = 0
+        log("Команда · $command")
+        when (command) {
+            is Command.Start -> {
+                val timer = timers.start(command.name, command.seconds)
+                report(styled("${timer.name.capitalizeName()} — ${spokenTime(timer.originalMs)}.",
+                    "Есть! ${timer.name.capitalizeName()} — ${spokenTime(timer.originalMs)}.",
+                    "Принято! ${timer.name.capitalizeName()} — ${spokenTime(timer.originalMs)}."))
+            }
+            is Command.Timer -> control(command)
+            is Command.Recipe -> {
+                val key = Intent.nameKey(command.name)
+                val selected = recipes.firstOrNull { Intent.nameKey(it.name) == key ||
+                    (it.id == "eggs" && key == "яйц") }
+                if (selected == null) report("Рецепт «${command.name}» не найден.") else startRecipe(selected)
+            }
+            Command.Simple.LIST -> {
+                val active = timers.active()
+                report(if (active.isEmpty()) "Активных таймеров нет." else active.joinToString(". ") {
+                    "${it.name.capitalizeName()} — ${spokenTime(it.remaining(clock.elapsed()))}" +
+                        if (it.status == TimerStatus.PAUSED) ", пауза" else ""
+                })
+            }
+            Command.Simple.CANCEL_ALL -> {
+                if (timers.active().isEmpty()) report("Активных таймеров нет.")
+                else {
+                    confirmUntil = clock.elapsed() + 20000
+                    prompt("Отменить все таймеры? Скажи «Подтверждаю».")
+                }
+            }
+            Command.Simple.CONFIRM -> {
+                if (clock.elapsed() < confirmUntil) {
+                    confirmUntil = 0
+                    timers.active().forEach { recipe.timerEnded(timers.change(it, Command.Action.CANCEL, 0)) }
+                    report("Все таймеры отменены.")
+                } else report("Нет команды, которую нужно подтвердить.")
+            }
+            Command.Simple.HELP -> report("Скажи «Коммандер, макароны на две минуты», «Сколько осталось макаронам?» или «Готовим пельмени». Перед новой командой скажи «Коммандер».")
+            Command.Simple.REPEAT -> report(lastReply.ifBlank { "Пока нечего повторять." })
+            Command.Simple.STOP -> {
+                output.say("Кухонная сессия завершена.") { if (state.value.session) output.stopSession() }
+            }
+            Command.Simple.NEXT -> if (!recipe.confirm()) report("Сейчас рецепт не ожидает подтверждения.")
+            Command.Simple.REPEAT_STEP -> if (!recipe.repeat()) report("Нет активной инструкции.")
+            Command.Simple.STOP_RECIPE -> report(if (recipe.stop()) "Рецепт отменён." else "Активного рецепта нет.")
+            Command.Simple.UNKNOWN -> prompt("Не удалось разобрать команду. Повтори, пожалуйста.")
+        }
+        tick()
+    }
+
+    fun changeTimer(timer: CookingTimer, action: Command.Action) {
+        tick()
+        val current = timers.active().firstOrNull { it.id == timer.id } ?: return
+        apply(current, action, 0)
+        tick()
+    }
+
+    private fun control(command: Command.Timer) {
+        val active = timers.active()
+        val target = Intent.nameKey(command.name)
+        val matches = active.filter { Intent.nameKey(it.name) == target }
+        val action = command.action
+        val timer = when (matches.size) {
+            0 -> { report("Таймер «${command.name}» не найден."); return }
+            1 -> matches.single()
+            else -> {
+                prompt("Несколько таймеров с таким названием. Назови номер: " +
+                    matches.mapIndexed { index, item -> "${index + 1}, ${item.name}, ${spokenTime(item.remaining(clock.elapsed()))}" }
+                        .joinToString(", ") + ".")
+                disambiguation = command to matches.map(CookingTimer::id)
+                return
+            }
+        }
+        apply(timer, action, command.seconds)
+    }
+
+    private var disambiguation: Pair<Command.Timer, List<Long>>? = null
+
+    fun followup(text: String): Boolean {
+        val pending = disambiguation ?: return false
+        disambiguation = null
+        if (clock.elapsed() >= listeningUntil) return false
+        val normalized = Intent.normalize(text).removePrefix("номер ")
+        val number = normalized.toIntOrNull() ?: pending.second.indices
+            .firstOrNull { russianNumber(it + 1L) == normalized }?.plus(1) ?: return false
+        val selected = pending.second.getOrNull(number - 1) ?: return false
+        val timer = timers.active().firstOrNull { it.id == selected } ?: return false
+        mutable.value = mutable.value.copy(phrase = text)
+        log("Выбран таймер · ${timer.name}")
+        listeningUntil = 0
+        apply(timer, pending.first.action, pending.first.seconds)
+        tick()
+        return true
+    }
+
+    private fun apply(timer: CookingTimer, action: Command.Action, seconds: Long) {
+        val updated = timers.change(timer, action, seconds)
+        val name = timer.name.capitalizeName()
+        if (action == Command.Action.CANCEL) recipe.timerEnded(updated)
+        report(when (action) {
+            Command.Action.CANCEL -> styled("$name — таймер отменён.", "$name — отставить!", "$name — таймер снят с дежурства.")
+            Command.Action.PAUSE -> "$name — пауза."
+            Command.Action.RESUME -> if (updated.status == timer.status) "$name — таймер уже идёт." else "$name — таймер продолжен."
+            Command.Action.RESET -> "$name — таймер перезапущен."
+            else -> "$name — осталось ${spokenTime(updated.remaining(clock.elapsed()))}."
+        })
+    }
+
+    fun tick() {
+        timers.due().forEach { timer ->
+            log("Таймер завершён · ${timer.name}")
+            output.timerFinished(timer)
+            val name = timer.name.capitalizeName()
+            report(styled("$name — таймер завершён.", "Внимание! $name — таймер завершён!", "Время вышло! Проверь: $name."), true)
+            recipe.timerEnded(timer)
+        }
+        recipe.tick()
+        refresh()
+    }
+
+    fun updateClock() { mutable.value = mutable.value.copy(now = clock.elapsed()) }
+
+    private fun refresh() {
+        mutable.value = mutable.value.copy(now = clock.elapsed(), timers = timers.active(), recipe = recipe.progress())
+        output.timerScheduleChanged(listOfNotNull(timers.nextDeadline(), recipe.nextDeadline()).minOrNull())
+    }
+
+    private fun report(text: String, urgent: Boolean = false) {
+        lastReply = text
+        log(text)
+        output.say(text, urgent)
+    }
+
+    private fun prompt(text: String) {
+        listeningUntil = clock.elapsed() + 18000
+        lastReply = text
+        log(text)
+        output.say(text) { if (state.value.session) listeningUntil = clock.elapsed() + 12000 }
+    }
+
+    private fun styled(classic: String, first: String, second: String): String =
+        if (state.value.preferences.personality == Personality.CLASSIC) classic
+        else if (styleIndex++ % 2 == 0) first else second
+
+    private fun String.capitalizeName() = replaceFirstChar { it.uppercaseChar() }
+}

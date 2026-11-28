@@ -1,0 +1,13 @@
+CREATE TABLE stored_timer (
+    id INTEGER NOT NULL PRIMARY KEY,
+    json TEXT NOT NULL
+);
+
+allTimers:
+SELECT json FROM stored_timer ORDER BY id;
+
+saveTimer:
+INSERT OR REPLACE INTO stored_timer(id, json) VALUES (?, ?);
+
+deleteTimer:
+DELETE FROM stored_timer WHERE id = ?;

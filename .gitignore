@@ -1,0 +1,9 @@
+.gradle/
+.kotlin/
+.cache/
+**/build/
+local.properties
+*.jks
+*.keystore
+.idea/
+instruct1.md
