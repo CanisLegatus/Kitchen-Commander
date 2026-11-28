@@ -38,6 +38,7 @@ if [[ -z ${KC_NEURAL_PYTHON:-} ]]; then
         printf '%s\n' "$requirements" > "$root/env/requirements.sha256"
     fi
 fi
+"$python" scripts/neural/bind-runtime.py "$scratch/runtime/jni"
 "$python" scripts/neural/export.py "$source_dir" "$scratch/output" "$revision"
 rm -rf "$root/runtime" "$root/output"
 mv "$scratch/runtime" "$scratch/output" "$root/"

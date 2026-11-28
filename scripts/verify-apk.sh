@@ -24,3 +24,16 @@ for item in lib/arm64-v8a/libonnxruntime.so lib/arm64-v8a/libonnxruntime4j_jni.s
   assets/voice/ru-bpe.vocab assets/voice/ru-ipa.tsv; do
     grep -Fx "$item" <<< "$archive"
 done
+
+# Verify that Android's dynamic linker can match every versioned ONNX import.
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+unzip -q "$apk" 'lib/arm64-v8a/libonnxruntime*.so' -d "$scratch"
+native="$scratch/lib/arm64-v8a"
+imports=$(readelf --dyn-syms --wide "$native/libonnxruntime4j_jni.so" |
+    awk '$7 == "UND" && $8 ~ /^Ort.*@VERS_/ {print $8}' | sort)
+exports=$(readelf --dyn-syms --wide "$native/libonnxruntime.so" |
+    awk '$7 != "UND" && $8 ~ /^Ort.*@@VERS_/ {gsub("@@", "@", $8); print $8}' | sort)
+test "$(wc -l <<< "$imports")" -eq 3
+test -z "$(comm -23 <(printf '%s\n' "$imports") <(printf '%s\n' "$exports"))"
+printf '%s\n' "$imports"

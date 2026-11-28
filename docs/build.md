@@ -1,6 +1,6 @@
 # Build and verify
 
-Install JDK 17, Python 3.12 with venv, Bash, curl, tar with bzip2, coreutils, unzip, and Android SDK Platform 35 plus Build Tools 35.0.0. Set `ANDROID_HOME` or configure the SDK in Gradle. An NDK and CMake are optional because upstream supplies prebuilt Android libraries. The Gradle 8.10.2 wrapper checks the distribution's SHA-256.
+Install JDK 17, Python 3.12 with venv, Bash, curl, tar with bzip2, coreutils, unzip, binutils (for `readelf`), and Android SDK Platform 35 plus Build Tools 35.0.0. Set `ANDROID_HOME` or configure the SDK in Gradle. An NDK and CMake are optional because upstream supplies prebuilt Android libraries. The Gradle 8.10.2 wrapper checks the distribution's SHA-256.
 
 ```sh
 ./gradlew :shared:jvmTest :app:lintRelease :app:assembleRelease

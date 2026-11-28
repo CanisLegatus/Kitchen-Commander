@@ -1,6 +1,6 @@
 # Neural intent evaluation
 
-Version 0.2.0 uses 250 Russian reference utterances, including built-in recipe replies. The evaluation corpus contains 350 other utterances. The export uses 120 to select thresholds and scoring weights. The remaining 230 are reserved for evaluation. The script checks that normalized phrases do not overlap. The split includes conversational commands, ASR spellings, ambiguous requests, negations and unrelated speech. [Evaluation corpus](../scripts/neural/evaluation.tsv).
+Version 0.2.1 uses 250 Russian reference utterances, including built-in recipe replies. The evaluation corpus contains 350 other utterances. The export uses 120 to select thresholds and scoring weights. The remaining 230 are reserved for evaluation. The script checks that normalized phrases do not overlap. The split includes conversational commands, ASR spellings, ambiguous requests, negations and unrelated speech. [Evaluation corpus](../scripts/neural/evaluation.tsv).
 
 The classifier ranks each intent using the two nearest cosine matches and a regularized contrast direction fitted to the reference embeddings. Context gives a small boost to confirmations and expected recipe replies. The selected thresholds require a nearest-reference cosine score of at least 0.82 and a margin of 0.035 in the combined ranking. The grid search penalizes accepting unrelated speech eight times as much as a missed command. The scores describe similarity and ranking.
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0
+## 0.2.1
 
 - Add RuBERT-tiny-turbo INT8 for local Russian intent recognition with Hybrid, Classic and experimental BERT Only modes.
 - Resolve durations, timer references, recipe replies and clarifications in shared Kotlin.
