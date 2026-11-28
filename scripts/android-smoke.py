@@ -105,6 +105,7 @@ try:
         inject(3)
         text("Слово распознано", prefix=True)
         until(lambda: not foreground())
+        print("PASS: wake-word test recognized the injected phrase")
     tap("Кухня")
     create("Pasta", "Секунды", 90)
     create("Dumplings", "Минуты", 10)
@@ -152,7 +153,7 @@ try:
     adb("shell", "am", "force-stop", package)
     adb("shell", "am", "start", "-W", "-n", activity)
     text("Dumplings")
-    print("PASS: command guide, temporary wake-word test, foreground microphone recording with the display off, and restored timer")
+    print("PASS: command guide, foreground microphone recording with the display off, and restored timer")
 except Exception:
     try:
         capture("failure.png")
