@@ -73,6 +73,7 @@ try:
     tap("Начать сессию")
     until(foreground)
     text("Слушаю слово активации", timeout=75)
+    assert "first response played=true" in adb("logcat", "-d", "-s", "KitchenCommander:I")
     capture("kitchen-screen.png")
     adb("shell", "input", "keyevent", "KEYCODE_HOME")
     adb("shell", "input", "keyevent", "KEYCODE_SLEEP")

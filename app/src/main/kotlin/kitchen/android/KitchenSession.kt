@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import com.k2fsa.sherpa.onnx.GenerationConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
@@ -51,6 +52,12 @@ class KitchenSession : Service() {
     private val lostFocus = AtomicBoolean(false)
     private var wake: PowerManager.WakeLock? = null
     private var engineFailed = false
+    private val renewWakeLock = object : Runnable {
+        override fun run() {
+            wake?.acquire(WAKE_LEASE_MS)
+            app.handler.postDelayed(this, WAKE_REFRESH_MS)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -61,13 +68,16 @@ class KitchenSession : Service() {
         }
         if (app.session === this) return START_NOT_STICKY
         try {
-            if (Build.VERSION.SDK_INT >= 29) {
+            if (Build.VERSION.SDK_INT >= 30) {
                 startForeground(1, app.sessionNotice(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             } else startForeground(1, app.sessionNotice())
             app.session = this
             core.session(true)
             val power = getSystemService(PowerManager::class.java)
-            wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:session").apply { acquire() }
+            wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:session").apply {
+                setReferenceCounted(false)
+            }
+            renewWakeLock.run()
             scope.launch { runVoice() }
         } catch (e: RuntimeException) {
             core.log("Запуск сессии · ${e.message}")
@@ -83,7 +93,9 @@ class KitchenSession : Service() {
             core.session(false)
             if (engineFailed) core.voice(VoiceState.ERROR)
         }
+        app.handler.removeCallbacks(renewWakeLock)
         wake?.let { if (it.isHeld) it.release() }
+        wake = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
@@ -197,6 +209,7 @@ class KitchenSession : Service() {
         var chunks = 0
         var recording = false
         var silenced = false
+        var firstReply = true
         var checkSilencedAt = 0L
         try {
             while (scope.isActive) {
@@ -208,6 +221,10 @@ class KitchenSession : Service() {
                     }
                     state(VoiceState.RESPONDING)
                     val played = tts != null && speak(tts, reply.text)
+                    if (firstReply) {
+                        Log.i("KitchenCommander", "Session audio initialized, first response played=$played")
+                        firstReply = false
+                    }
                     if (!played && reply.urgent) {
                         onMain { app.beep() }
                         delay(2600)
@@ -225,7 +242,7 @@ class KitchenSession : Service() {
                     if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw AudioFailure("Запись не запустилась")
                     recording = true
                     checkSilencedAt = 0
-                    state(VoiceState.IDLE)
+                    state(if (silenced) VoiceState.PAUSED else VoiceState.IDLE)
                 }
                 if (Build.VERSION.SDK_INT >= 29 && SystemClock.elapsedRealtime() >= checkSilencedAt) {
                     checkSilencedAt = SystemClock.elapsedRealtime() + 1000
@@ -357,5 +374,7 @@ class KitchenSession : Service() {
         private const val RATE = 16000
         private const val WINDOW = 512
         private const val PRE_ROLL = 1600
+        private const val WAKE_LEASE_MS = 30 * 60 * 1000L
+        private const val WAKE_REFRESH_MS = 20 * 60 * 1000L
     }
 }

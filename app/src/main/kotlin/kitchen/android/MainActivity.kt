@@ -1,6 +1,7 @@
 package kitchen.android
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -48,7 +49,9 @@ class MainActivity : ComponentActivity() {
             startRecipe = core::startRecipe,
             changeTimer = core::changeTimer,
             save = app::savePreferences,
-            exactSettings = { openSettings(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, packageUri) },
+            exactSettings = {
+                if (Build.VERSION.SDK_INT >= 31) openSettings(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, packageUri)
+            },
             batterySettings = { openSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) },
             permissionSettings = { openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri) },
             formatTime = { time.format(Date(it)) },
@@ -109,6 +112,10 @@ class MainActivity : ComponentActivity() {
 
     private fun openSettings(action: String, data: Uri? = null) {
         val intent = Intent(action).setData(data)
-        if (intent.resolveActivity(packageManager) != null) startActivity(intent)
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            app.commander.log("Этот экран настроек недоступен на устройстве.")
+        }
     }
 }

@@ -69,7 +69,7 @@ class KitchenApp : Application(), KitchenOutput {
         commander.tick()
     }
     private val alarmIntent by lazy {
-        PendingIntent.getBroadcast(this, 2, Intent(this, TimerReceiver::class.java),
+        PendingIntent.getBroadcast(this, 2, Intent(this, TimerReceiver::class.java).setAction(TimerReceiver.TIMERS_DUE),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
@@ -185,6 +185,11 @@ class KitchenApp : Application(), KitchenOutput {
 
 class TimerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        (context.applicationContext as KitchenApp).alarmFired()
+        when (intent.action) {
+            TIMERS_DUE, Intent.ACTION_BOOT_COMPLETED, AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED ->
+                (context.applicationContext as KitchenApp).alarmFired()
+        }
     }
+
+    companion object { const val TIMERS_DUE = "kitchen.android.TIMERS_DUE" }
 }
