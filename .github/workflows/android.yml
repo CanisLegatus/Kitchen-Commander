@@ -89,18 +89,30 @@ jobs:
           python-version: '3.12'
       - name: Build emulator APK and generate voice fixtures
         run: |
-          python -m pip install sherpa-onnx==2.0.3 grpcio-tools==1.76.0
+          python -m pip install sherpa-onnx==2.0.3
           ./gradlew -PkcAbi=x86_64 :app:assembleDebug
           KC_VOICE_PYTHON="$(command -v python)" ./gradlew :shared:jvmTest
+      - name: Configure a synthetic microphone for the emulator
+        run: |
+          sudo apt-get install -y pulseaudio pulseaudio-utils
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=kc_fixtures
+          pactl load-module module-null-sink sink_name=kc_speakers
+          pactl set-default-source kc_fixtures.monitor
+          pactl set-default-sink kc_speakers
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          QEMU_AUDIO_DRV: pa
+          QEMU_PA_SOURCE: kc_fixtures.monitor
+          QEMU_PA_SINK: kc_speakers
         with:
           api-level: 35
           target: default
           arch: x86_64
           profile: pixel_7
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -grpc 8554
-          script: KC_EMULATOR_AUDIO=1 python3 scripts/android-smoke.py app/build/outputs/apk/debug/app-debug.apk device-results
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -allow-host-audio
+          script: KC_EMULATOR_AUDIO_SINK=kc_fixtures python3 scripts/android-smoke.py app/build/outputs/apk/debug/app-debug.apk device-results
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
