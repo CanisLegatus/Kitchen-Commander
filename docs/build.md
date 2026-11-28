@@ -7,7 +7,7 @@ Install JDK 17, Bash, curl, tar with bzip2, coreutils, unzip, and Android SDK Pl
 scripts/verify-apk.sh app/build/outputs/apk/release/app-release.apk
 ```
 
-The first build pulls and checks four upstream archives/files. The generated model bundle includes the quantized ASR encoder and joiner, the FP32 decoder, Silero INT8 VAD and the INT8 TTS. Archives stay in `.cache/downloads`. No downloads take place on the phone.
+The first build pulls and checks five upstream archives/files. The generated bundle includes the quantized ASR encoder and joiner, the FP32 decoder, Silero INT8 VAD and two INT8 Piper voices. Archives stay in `.cache/downloads`. No downloads take place on the phone.
 
 ## Native inference smoke test
 

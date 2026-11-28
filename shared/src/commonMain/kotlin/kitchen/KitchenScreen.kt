@@ -393,6 +393,13 @@ private fun SettingsPanel(state: KitchenState, device: DeviceStatus, actions: Ki
     Slider(value.speed, { actions.save(value.copy(speed = it)) }, valueRange = Preferences.speedRange, steps = 21)
     Text("Тембр · высота голоса ${(value.pitch * 100).toInt()}%")
     Slider(value.pitch, { actions.save(value.copy(pitch = it)) }, valueRange = Preferences.pitchRange, steps = 9)
+    Text("Голос", fontWeight = FontWeight.Bold)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SpeechVoice.entries.forEach { voice ->
+            FilterChip(value.speechVoice == voice, { actions.save(value.copy(speechVoice = voice)) },
+                label = { Text(voice.label) })
+        }
+    }
     if (state.session) TextButton(actions.previewVoice) { Text("Послушать голос") }
     Text("Чувствительность микрофона · ${((1f - value.vad) * 100).toInt()}%")
     Slider(1f - value.vad, { actions.save(value.copy(vad = 1f - it)) }, valueRange = 0.3f..0.65f)
@@ -418,7 +425,7 @@ private fun SettingsPanel(state: KitchenState, device: DeviceStatus, actions: Ki
         style = MaterialTheme.typography.bodySmall)
     HorizontalDivider()
     Text("Голосовые модели", fontWeight = FontWeight.Bold)
-    Text("Sherpa-ONNX · Zipformer RU INT8 · Silero VAD INT8 · Piper Dmitri INT8")
+    Text("Sherpa-ONNX · Zipformer RU INT8 · Silero VAD INT8 · Piper ${value.speechVoice.label} INT8")
     Text("Версия ${device.version}", style = MaterialTheme.typography.bodySmall)
 }
 

@@ -28,7 +28,8 @@ class NativeVoiceTest {
         val wakeOnly = "Коммандер!"
         val customWake = "Макароны"
         val customAudio = "$customWake!"
-        val audioPhrases = expected.keys + listOf(wakeOnly, customAudio)
+        val recipeReply = "Готова!"
+        val audioPhrases = expected.keys + listOf(wakeOnly, customAudio, recipeReply)
         val process = ProcessBuilder(python, root.resolve("scripts/smoke-voice.py").toString(), voice.toString())
             .redirectError(ProcessBuilder.Redirect.INHERIT).start()
         process.outputStream.bufferedWriter().use {
@@ -48,7 +49,11 @@ class NativeVoiceTest {
             when (phrase) {
                 wakeOnly -> assertEquals("", Intent.activation(transcript), transcript)
                 customAudio -> assertEquals("", Intent.activation(transcript, customWake), transcript)
-                else -> assertEquals(expected[phrase], Intent.activation(transcript)?.let(Intent::parse), transcript)
+                recipeReply -> {
+                    assertEquals("denis", item.getValue("voice").jsonPrimitive.content)
+                    assertEquals(Command.Simple.NEXT, Intent.parse(transcript, awaitingRecipe = true), transcript)
+                }
+                else -> assertEquals(expected[phrase], Intent.activation(transcript)?.let { Intent.parse(it) }, transcript)
             }
         }
 
@@ -86,12 +91,19 @@ class NativeVoiceTest {
         assertTrue(output.last().contains("Макароны"))
         core.prepareWakeTest(customWake)
         core.updateWakeTest(WakeTestStatus.LISTENING)
-        assertTrue(core.receivedWakeTest(commands.last().jsonObject.getValue("transcript").jsonPrimitive.content))
+        assertTrue(core.receivedWakeTest(commands[4].jsonObject.getValue("transcript").jsonPrimitive.content))
         assertEquals(WakeTestStatus.MATCHED, core.state.value.wakeTest?.status)
         core.heard(commands[3].jsonObject.getValue("transcript").jsonPrimitive.content)
         core.voice(VoiceState.IDLE)
         assertEquals(VoiceState.COMMAND_LISTENING, core.state.value.voice)
         assertTrue(wakeAcknowledged)
+        core.startRecipe(Recipe("test", "Тест", "", listOf(
+            RecipeStep("wait_confirmation", text = "Скажи готово"),
+            RecipeStep("complete", text = "Рецепт завершён"),
+        )))
+        assertTrue(core.state.value.recipe?.waiting == true)
+        core.heard(commands.last().jsonObject.getValue("transcript").jsonPrimitive.content)
+        assertEquals(null, core.state.value.recipe)
         core.heard(commands[2].jsonObject.getValue("transcript").jsonPrimitive.content)
         assertTrue(stopped)
     }

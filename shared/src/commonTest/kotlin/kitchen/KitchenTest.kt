@@ -54,6 +54,54 @@ class KitchenTest {
     }
 
     @Test
+    fun acceptsConversationalCommandsWithoutActingOnQuotesOrNegation() {
+        val clock = Clock()
+        val timers = TimerEngine(clock, Store())
+        val commander = Commander(clock, timers, emptyList(), Output(), Preferences())
+        commander.session(true)
+        commander.heard("привет товарищ командер эм поставь рис на пять минут если можно")
+        commander.heard("коммандер шум поставь таймер на три минуты для овощей пожалуйста")
+        assertEquals(listOf("рис", "овощей"), timers.active().map { it.name })
+        assertEquals(listOf(300_000L, 180_000L), timers.active().map { it.originalMs })
+        commander.heard("коммандер разговор на паузу поставь на паузу рис")
+        assertEquals(TimerStatus.PAUSED, timers.active().first().status)
+        listOf("не отменяй рис", "он сказал командер отмени рис", "коммандер не отмени рис",
+            "коммандер он сказал отмени рис", "коммандер рис на 2 3 минуты",
+            "коммандер не ставь рис на пять минут", "фоновый разговор отменить рис").forEach {
+            assertEquals(Command.Simple.UNKNOWN, Intent.parse(Intent.activation(it) ?: it, activated = true), it)
+        }
+        assertEquals(Command.Timer(Command.Action.ADD, "рису", 120), Intent.parse("ну прибавь рису две минуты пожалуйста"))
+        assertEquals(Command.Simple.LIST, Intent.parse("пожалуйста назови активные таймеры"))
+        assertEquals(Command.Recipe("макароны"), Intent.parse("давай готовить макароны"))
+        assertEquals(Command.Start("Таймер", 1800), Intent.parse("засеки полчаса"))
+        assertEquals(Command.Start("Таймер", 90), Intent.parse("на полторы минуты"))
+        assertEquals(Command.Start("рис", 3720), Intent.parse("рис на час и две минуты"))
+    }
+
+    @Test
+    fun interpretsSimilarWordsAndStepRepliesOnlyWhenRecipeExpectsThem() {
+        val clock = Clock()
+        val timers = TimerEngine(clock, Store())
+        val commander = Commander(clock, timers, emptyList(), Output(), Preferences())
+        commander.session(true)
+        commander.startRecipe(Recipe("test", "Тест", "", listOf(
+            RecipeStep("wait_confirmation", replies = listOf("вода закипела")),
+            RecipeStep("wait_confirmation"),
+            RecipeStep("complete"),
+        )))
+        commander.heard("вода еще не закипела")
+        commander.heard("он сказал готово")
+        assertEquals(1, commander.state.value.recipe?.step)
+        commander.heard("ага уже вода закипела")
+        assertEquals(2, commander.state.value.recipe?.step)
+        commander.heard("вода закипела")
+        assertEquals(2, commander.state.value.recipe?.step)
+        commander.heard("ага готовА")
+        assertNull(commander.state.value.recipe)
+        assertEquals(Command.Simple.UNKNOWN, Intent.parse("готова"))
+    }
+
+    @Test
     fun timersSurviveClockChangeProcessRestartAndReboot() {
         val clock = Clock()
         val store = Store()

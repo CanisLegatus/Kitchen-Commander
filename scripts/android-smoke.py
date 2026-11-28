@@ -127,7 +127,18 @@ try:
             timeout=25, description="PCM frames from the microphone with the display off",
         )
         if inject_audio:
-            inject(0)
+            def voice_timer_started():
+                return "Voice command started a timer with the screen off" in adb(
+                    "logcat", "-d", "-s", "KitchenCommander:D")
+
+            for attempt in range(2):
+                inject(0)
+                try:
+                    until(voice_timer_started, timeout=16, description="a new voice timer while the screen is off")
+                    break
+                except RuntimeError:
+                    if attempt == 1:
+                        raise
         until(lambda: "timer-" in adb("shell", "dumpsys", "notification"), timeout=110)
         assert foreground()
     finally:

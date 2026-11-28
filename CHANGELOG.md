@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3
+
+- Accept more natural Russian commands and optional filler words. Use recipe context to understand replies such as «Готова» and «Вода закипела».
+- Bias local recognition toward the wake phrase, active timer names, and expected recipe replies.
+- Recover microphone interruptions in the running session and distinguish Android capture pauses from speech engine failures.
+- Choose between the bundled Dmitri and Denis voices in Settings. Expand the Russian pronunciation dictionary for cooking terms.
+
 ## 0.1.2
 
 - Expand the speech speed range to 40–150%, default to 85%, and add pitch control at 75–125%.

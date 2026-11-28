@@ -16,6 +16,7 @@ data class RecipeStep(
     @SerialName("duration_seconds") val seconds: Long = 0,
     @SerialName("after_seconds") val after: Long = 0,
     val events: List<RecipeMessage> = emptyList(),
+    val replies: List<String> = emptyList(),
 )
 
 @Serializable
@@ -40,6 +41,8 @@ class RecipeEngine(
     fun progress(): RecipeProgress? = recipe?.let {
         RecipeProgress(it, (index + 1).coerceAtMost(it.steps.size), instruction, waiting, messages.minByOrNull(Message::at)?.text)
     }
+
+    fun expectedReplies() = if (waiting) recipe?.steps?.getOrNull(index)?.replies.orEmpty() else emptyList()
 
     fun start(value: Recipe) {
         stop()

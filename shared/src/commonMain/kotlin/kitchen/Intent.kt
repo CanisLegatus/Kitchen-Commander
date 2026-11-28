@@ -11,8 +11,8 @@ sealed interface Command {
 object Intent {
     private val units = mapOf(
         "секунд" to 1L, "секунда" to 1L, "секунды" to 1L, "секунду" to 1L, "сек" to 1L,
-        "минут" to 60L, "минута" to 60L, "минуты" to 60L, "минуту" to 60L, "мин" to 60L,
-        "час" to 3600L, "часа" to 3600L, "часов" to 3600L,
+        "минут" to 60L, "минута" to 60L, "минуты" to 60L, "минуту" to 60L, "мин" to 60L, "минутку" to 60L,
+        "час" to 3600L, "часа" to 3600L, "часов" to 3600L, "часик" to 3600L,
     )
     private val numbers = mapOf(
         "ноль" to 0, "один" to 1, "одна" to 1, "одну" to 1, "два" to 2, "две" to 2,
@@ -36,17 +36,33 @@ object Intent {
     )
     // Zipformer can drop the final sound on the short, standalone cue.
     private val standaloneWakeVariants = setOf("команде", "комманде", "командэ", "коммандэ", "комадим", "комадия")
-    private val wakeFillers = setOf("эй", "ну", "окей")
+    private val wakeFillers = setOf("эй", "ну", "окей", "слушай", "пожалуйста")
     private val wakeInput = Regex("[а-яёa-z]+(?:[ -][а-яёa-z]+){0,2}", RegexOption.IGNORE_CASE)
 
     fun validWakePhrase(value: String) = value.trim().let { it.length in 2..32 && wakeInput.matches(it) }
 
     fun activation(text: String, custom: String = ""): String? {
         val phrase = normalize(text)
-        val candidate = phrase.withoutWakeFiller()
         val key = normalize(custom)
+        if (key.isNotEmpty() && key != normalize(DEFAULT_WAKE)) matchCustomWake(phrase, key)?.let { return it }
+        val candidate = phrase.split(' ').dropWhile { it in wakeFillers }.joinToString(" ")
+        val direct = matchWake(candidate, key)
+        if (direct != null || candidate.isEmpty()) return direct
+        if (hasIndirectSpeech(phrase)) return null
+        // A wake word inside a longer fragment needs an explicit command after it.
+        val words = phrase.split(' ')
+        val embedded = words.indices.drop(1).mapNotNull { index ->
+            if (key.isEmpty() && words[index] == "таймер") return@mapNotNull null
+            matchWake(words.drop(index).joinToString(" "), key)?.takeIf {
+                it.isNotEmpty() && explicitCommand(it)
+            }
+        }
+        return embedded.singleOrNull()
+    }
+
+    private fun matchWake(candidate: String, key: String): String? {
         if (key.isNotEmpty() && key != normalize(DEFAULT_WAKE)) {
-            return matchCustomWake(phrase, key) ?: matchCustomWake(candidate, key)
+            return matchCustomWake(candidate, key)
         }
         if (key.isNotEmpty() && candidate.substringBefore(' ') == "таймер") return null
         if (candidate in standaloneWakeVariants) return ""
@@ -55,9 +71,6 @@ object Intent {
         val command = candidate.substringAfter(' ', "")
         return if (word == "командир") command.removePrefix("в ") else command
     }
-
-    private fun String.withoutWakeFiller() =
-        if (substringBefore(' ') in wakeFillers) substringAfter(' ', "") else this
 
     private fun matchCustomWake(phrase: String, key: String): String? {
         if (key.isEmpty()) return null
@@ -88,20 +101,25 @@ object Intent {
         else short.drop(difference) == long.drop(difference + 1)
     }
 
+    private val implicitOne = setOf("час", "часик", "минуту", "минутку", "секунду")
+    private val halfUnits = mapOf("полчаса" to 1800L, "полминуты" to 30L, "полторы минуты" to 90L)
     private data class Duration(val start: Int, val seconds: Long)
     private fun duration(words: List<String>): Duration? {
         for (start in words.indices) {
+            val preceding = words.getOrNull(start - 1)
+            if (preceding in units || preceding in numbers || preceding?.toLongOrNull() != null) continue
+            val durationWords = words.drop(start)
+            halfUnits[durationWords.joinToString(" ")]?.let { return Duration(start, it) }
             var current = 0L
             var total = 0L
             var hasNumber = false
             var lastUnit = Long.MAX_VALUE
             var valid = true
-            for (word in words.drop(start)) {
+            for ((index, word) in durationWords.withIndex()) {
+                if (word == "и" && index > 0 && index < durationWords.lastIndex && durationWords[index - 1] in units) continue
                 val unit = units[word]
                 if (unit != null) {
-                    val preceding = words.getOrNull(start - 1)
-                    if (!hasNumber && total == 0L && word in setOf("час", "минуту", "секунду") &&
-                        preceding !in units && preceding !in numbers && preceding?.toLongOrNull() == null) {
+                    if (!hasNumber && total == 0L && word in implicitOne) {
                         current = 1
                         hasNumber = true
                     }
@@ -129,39 +147,97 @@ object Intent {
         return null
     }
 
-    fun parse(text: String): Command {
-        val phrase = normalize(text)
-        val command = when (phrase) {
-            "какие таймеры активны", "что у нас готовится", "список таймеров", "покажи таймеры", "перечисли таймеры", "какие есть таймеры" -> Command.Simple.LIST
-            "отмени все таймеры", "отменить все таймеры", "сбрось все таймеры", "удали все таймеры" -> Command.Simple.CANCEL_ALL
-            "да", "подтверждаю", "да подтверждаю" -> Command.Simple.CONFIRM
-            "помощь", "что ты умеешь", "список команд", "какие команды" -> Command.Simple.HELP
-            "повтори", "повтори ответ", "скажи еще раз" -> Command.Simple.REPEAT
-            "закончили готовить", "заверши сессию", "выключи микрофон", "стоп сессия", "останови сессию" -> Command.Simple.STOP
-            "готово", "следующий шаг", "дальше", "продолжай рецепт" -> Command.Simple.NEXT
-            "повтори инструкцию", "повтори шаг" -> Command.Simple.REPEAT_STEP
-            "отмени рецепт", "останови рецепт" -> Command.Simple.STOP_RECIPE
-            else -> null
-        }
-        if (command != null) return command
+    private val simplePhrases = mapOf(
+        Command.Simple.LIST to "какие таймеры активны|что у нас готовится|список таймеров|покажи таймеры|перечисли таймеры|какие есть таймеры|какие таймеры идут|что на таймерах|назови активные таймеры|озвучь таймеры|что сейчас готовится|есть ли таймеры",
+        Command.Simple.CANCEL_ALL to "отмени все таймеры|отменить все таймеры|сбрось все таймеры|удали все таймеры|сними все таймеры|очисти таймеры|обнули все таймеры|выключи все таймеры|останови все таймеры",
+        Command.Simple.CONFIRM to "да|подтверждаю|да подтверждаю|подтверди|все верно",
+        Command.Simple.HELP to "помощь|что ты умеешь|список команд|какие команды|как тобой пользоваться|подскажи команды|что можно сказать",
+        Command.Simple.REPEAT to "повтори|повтори ответ|скажи еще раз|повтори пожалуйста|повтори последнее|еще раз|что ты сказал",
+        Command.Simple.STOP to "закончили готовить|заверши сессию|выключи микрофон|стоп сессия|останови сессию|закончи сессию|закрой кухонную сессию|на сегодня все",
+        Command.Simple.NEXT to "готово|следующий шаг|дальше|продолжай рецепт|идем дальше|можно дальше|давай дальше|переходи дальше|что дальше|перейди к следующему шагу",
+        Command.Simple.REPEAT_STEP to "повтори инструкцию|повтори шаг|повтори этот шаг|что нужно сделать|что делать сейчас|напомни шаг|скажи инструкцию еще раз",
+        Command.Simple.STOP_RECIPE to "отмени рецепт|останови рецепт|прерви рецепт|выйди из рецепта|прекрати рецепт|закрой рецепт",
+    ).flatMap { (command, phrases) -> phrases.split('|').map { it to command } }.toMap()
 
+    private val actions = mapOf(
+        Command.Action.STATUS to "сколько осталось|сколько времени осталось|сколько еще|сколько еще ждать|сколько осталось ждать|когда будут готовы|когда будет готов|когда будет готова|статус таймера|проверь таймер|покажи время для",
+        Command.Action.PAUSE to "поставь на паузу|приостанови|пауза|поставь паузу|заморозь|притормози",
+        Command.Action.RESUME to "продолжи|возобнови|сними с паузы|убери паузу|продолжай отсчет|запусти дальше",
+        Command.Action.RESET to "запусти заново|сбрось таймер|перезапусти|начни заново|перезапустить|заново запусти",
+        Command.Action.CANCEL to "удали|сними таймер|отмени|отменить|убери|выключи|останови|отключи",
+        Command.Action.SET to "измени время для|измени|поменяй|переставь|замени время для",
+        Command.Action.ADD to "добавь|прибавь|накидай|увеличь|продли|прибавить",
+        Command.Action.SUBTRACT to "убавь|вычти|отними|сократи|уменьши|сними",
+    ).flatMap { (action, phrases) -> phrases.split('|').map { it to action } }
+        .sortedByDescending { it.first.length }
+
+    private val starts = "поставь|запусти|установи|заведи|засеки|отсчитай|включи|создай|добавь таймер|напомни через|запусти отсчет|поставить|засечь|таймер"
+        .split('|').sortedByDescending { it.length }
+    private val recipeStarts = listOf("готовим", "начни рецепт", "запусти рецепт", "давай приготовим",
+        "открой рецепт", "выбери рецепт", "хочу приготовить", "будем готовить", "начнем готовить", "давай готовить", "приготовим")
+    private val fillers = setOf("пожалуйста", "э", "ээ", "эм", "эмм", "ну", "слушай", "ага", "окей")
+    private val courtesy = Regex("(?:^| )(?:если можно|будь добр|будь добра|будь любезен|будь любезна|спасибо)(?= |$)")
+    private val indirectSpeech = Regex("(?:^| )(?:не|нет|нельзя|якобы|цитата|сказал[аи]?|говорил[аи]?|попросил[аи]?|скажи)(?= |$)")
+    private fun hasIndirectSpeech(phrase: String) = indirectSpeech.containsMatchIn(phrase)
+
+    private fun clean(text: String) = normalize(text).replace(courtesy, " ").split(' ')
+        .filter { it.isNotEmpty() && it !in fillers }.distinctAdjacent().joinToString(" ")
+
+    private fun List<String>.distinctAdjacent() = filterIndexed { index, word -> word != getOrNull(index - 1) }
+    private fun explicitCommand(text: String): Boolean {
+        val phrase = clean(text)
+        return phrase in simplePhrases || (starts + recipeStarts + actions.map { it.first }).any { phrase.startsWith("$it ") }
+    }
+
+    /** A recipe may provide additional replies appropriate to its current step. */
+    fun parse(
+        text: String,
+        recipeReplies: List<String> = emptyList(),
+        awaitingRecipe: Boolean = false,
+        activated: Boolean = false,
+        activeTimerNames: List<String> = emptyList(),
+    ): Command {
+        val phrase = clean(text)
+        simplePhrases[phrase]?.let { return it }
+        if (hasIndirectSpeech(phrase)) return Command.Simple.UNKNOWN
         val words = phrase.split(' ')
-        val actions = listOf(
-            "сколько осталось" to Command.Action.STATUS,
-            "когда будут готовы" to Command.Action.STATUS,
-            "когда будет готов" to Command.Action.STATUS,
-            "когда будет готова" to Command.Action.STATUS,
-            "сколько еще" to Command.Action.STATUS, "сколько времени осталось" to Command.Action.STATUS,
-            "статус таймера" to Command.Action.STATUS,
-            "поставь на паузу" to Command.Action.PAUSE, "приостанови" to Command.Action.PAUSE,
-            "продолжи" to Command.Action.RESUME, "возобнови" to Command.Action.RESUME,
-            "запусти заново" to Command.Action.RESET, "сбрось таймер" to Command.Action.RESET,
-            "удали" to Command.Action.CANCEL, "сними таймер" to Command.Action.CANCEL,
-            "измени время для" to Command.Action.SET, "измени" to Command.Action.SET, "поменяй" to Command.Action.SET,
-            "перезапусти" to Command.Action.RESET, "отмени" to Command.Action.CANCEL,
-            "добавь" to Command.Action.ADD, "убавь" to Command.Action.SUBTRACT,
-        )
+        if (awaitingRecipe) {
+            val reply = phrase.removePrefix("да ").removePrefix("уже ").removeSuffix(" уже")
+            if (reply in recipeReplies || simplePhrases[reply] == Command.Simple.NEXT ||
+                reply in setOf("все готово", "я готов", "я готова", "сделано", "готов", "готовы", "все сделано", "можно продолжать") ||
+                (reply.length in 5..7 && ' ' !in reply && consonants(reply) == "гтв" && closeName(reply, "готово"))
+            ) return Command.Simple.NEXT
+        }
+        if (activated && !explicitCommand(phrase)) {
+            val activeKeys = activeTimerNames.map(::nameKey).toSet()
+            val commands = (1 until words.lastIndex).mapNotNull { start ->
+                val candidate = words.drop(start).joinToString(" ")
+                when (val simple = simplePhrases[candidate]) {
+                    Command.Simple.LIST, Command.Simple.HELP, Command.Simple.REPEAT -> return@mapNotNull simple
+                    else -> Unit
+                }
+                if (!explicitCommand(candidate)) return@mapNotNull null
+                when (val command = parseParameters(candidate, words.drop(start))) {
+                    is Command.Start -> command
+                    is Command.Timer -> command.takeIf {
+                        it.action in setOf(Command.Action.STATUS, Command.Action.PAUSE, Command.Action.RESUME) &&
+                            nameKey(it.name) in activeKeys
+                    }
+                    else -> null
+                }
+            }.distinct()
+            if (commands.isNotEmpty()) return commands.singleOrNull() ?: Command.Simple.UNKNOWN
+        }
+        return parseParameters(phrase, words)
+    }
+
+    private fun parseParameters(phrase: String, words: List<String>): Command {
+        for (prefix in recipeStarts) {
+            if (phrase.startsWith("$prefix ")) return Command.Recipe(phrase.removePrefix("$prefix "))
+        }
+        val starter = starts.firstOrNull { phrase.startsWith("$it ") }
         for ((prefix, action) in actions) {
+            if (starter != null && starter.length >= prefix.length) break
             if (!phrase.startsWith("$prefix ")) continue
             val tail = phrase.removePrefix("$prefix ").removePrefix("таймер ")
             if (action == Command.Action.ADD || action == Command.Action.SUBTRACT || action == Command.Action.SET) {
@@ -172,13 +248,24 @@ object Intent {
             }
             return Command.Timer(action, tail)
         }
-        for (prefix in listOf("готовим ", "начни рецепт ", "запусти рецепт ", "давай приготовим ")) {
-            if (phrase.startsWith(prefix)) return Command.Recipe(phrase.removePrefix(prefix))
+        if (starter != null) {
+            val tail = phrase.removePrefix("$starter ").removePrefix("таймер ").removePrefix("для ")
+            val divider = tail.indexOf(" для ")
+            if (divider >= 0) {
+                val time = duration(tail.substring(0, divider).removePrefix("на ").split(' '))
+                val name = tail.substring(divider + 5)
+                if (time?.start == 0 && name.split(' ').size <= 5) return Command.Start(name, time.seconds)
+            }
+            val parts = tail.split(' ')
+            val time = duration(parts) ?: return Command.Simple.UNKNOWN
+            val name = parts.take(time.start).joinToString(" ").removeSuffix(" на").takeUnless { it == "на" }.orEmpty()
+            return timerStart(name, time)
         }
         val time = duration(words) ?: return Command.Simple.UNKNOWN
-        val name = words.take(time.start).joinToString(" ").removeSuffix(" на")
-            .replace(Regex("^(поставь|запусти|установи|заведи)( таймер)?( для)?( |$)"), "")
-            .replace(Regex("^засеки( |$)"), "").trim()
+        return timerStart(words.take(time.start).joinToString(" ").removeSuffix(" на").takeUnless { it == "на" }.orEmpty(), time)
+    }
+
+    private fun timerStart(name: String, time: Duration): Command {
         if (name.startsWith("не ") || name == "не" || name.split(' ').size > 5) return Command.Simple.UNKNOWN
         val corrected = when (name) {
             "пелешки", "пелмешки", "пемешки", "пельешки" -> "пельмешки"

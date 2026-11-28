@@ -8,7 +8,9 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
 import android.media.AudioRecord
+import android.media.AudioRouting
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.PlaybackParams
@@ -30,6 +32,7 @@ import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import kitchen.RussianSpeech
+import kitchen.SpeechVoice
 import kitchen.WakeTestStatus
 import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.atomic.AtomicBoolean
@@ -53,6 +56,10 @@ class KitchenSession : Service() {
         private set
     private var noticeStatus: String? = null
     private var lastAppliedPitch: Float? = null
+    private var firstReply = true
+    private var activeSpeechVoice: SpeechVoice? = null
+    private var tts: OfflineTts? = null
+    private var probedLockedCapture = false
     private val wakeTestTimeout = Runnable {
         core.updateWakeTest(WakeTestStatus.TIMEOUT)
         if (testOnly) stopSelf()
@@ -183,55 +190,68 @@ class KitchenSession : Service() {
 
     private suspend fun runVoice() {
         var asr: OfflineRecognizer? = null
-        var tts: OfflineTts? = null
+        var stage = "Загрузка распознавания"
         try {
             asr = OfflineRecognizer(assets, OfflineRecognizerConfig(modelConfig = OfflineModelConfig(
                 transducer = OfflineTransducerModelConfig(
                     encoder = "voice/asr/encoder.onnx", decoder = "voice/asr/decoder.onnx", joiner = "voice/asr/joiner.onnx",
-                ), tokens = "voice/asr/tokens.txt", numThreads = 2,
-            )))
+            ), tokens = "voice/asr/tokens.txt", numThreads = 2, modelingUnit = "bpe",
+                bpeVocab = "voice/ru-bpe.vocab",
+            ), decodingMethod = "modified_beam_search", hotwordsScore = 0.6f))
             if (!testOnly) {
-                tts = runCatching { loadTts() }.onFailure { failure ->
-                    onMain { core.log("Синтез речи · ${failure.message}") }
-                }.getOrNull()
                 say("Кухонная сессия началась. Скажи «${core.state.value.preferences.wakeLabel}».", false, null)
             }
             var failures = 0
+            var source = MediaRecorder.AudioSource.VOICE_RECOGNITION
             while (scope.isActive) {
                 val threshold = core.state.value.preferences.vad
+                stage = "Загрузка детектора речи"
                 val vad = Vad(assets, VadModelConfig(sileroVadModelConfig = SileroVadModelConfig(
                     model = "voice/silero.onnx", threshold = threshold, minSilenceDuration = 0.43f,
                     minSpeechDuration = 0.12f, maxSpeechDuration = MAX_SPEECH_SECONDS.toFloat(),
                 )))
                 try {
-                    val source = if (failures == 0) MediaRecorder.AudioSource.VOICE_RECOGNITION else MediaRecorder.AudioSource.MIC
-                    listen(asr, vad, tts, threshold, source) { failures = 0 }
+                    stage = "Обработка речи"
+                    listen(asr, vad, threshold, source) { failures = 0 }
                 } catch (e: AudioFailure) {
                     if (!scope.isActive) break
-                    if (++failures >= 5) throw e
+                    failures = (failures + 1).coerceAtMost(5)
                     state(VoiceState.RECOVERING)
-                    onMain { core.log("Микрофон · ${e.message}. Повторное подключение.") }
-                    delay(500L * failures)
+                    if (failures <= 2) {
+                        Log.w("KitchenCommander", "Microphone interrupted (source=$source, interactive=${power.isInteractive})", e)
+                        onMain { core.log("Микрофон · ${e.message}. Повторное подключение.") }
+                    }
+                    source = if (source == MediaRecorder.AudioSource.MIC) MediaRecorder.AudioSource.VOICE_RECOGNITION
+                        else MediaRecorder.AudioSource.MIC
+                    val retryAt = SystemClock.elapsedRealtime() + 400L * (1 shl (failures - 1))
+                    while (scope.isActive && SystemClock.elapsedRealtime() < retryAt) {
+                        val reply = urgentQueue.poll() ?: regularQueue.poll()
+                        if (reply != null) {
+                            playReply(reply)
+                            state(VoiceState.RECOVERING)
+                        } else delay(100)
+                    }
                 } finally {
                     vad.release()
                 }
             }
         } catch (e: Exception) {
-            if (scope.isActive) failed(e)
+            if (scope.isActive) failed(stage, e)
         } catch (e: LinkageError) {
-            if (scope.isActive) failed(e)
+            if (scope.isActive) failed(stage, e)
         } finally {
             asr?.release()
             tts?.release()
         }
     }
 
-    private fun failed(error: Throwable) {
+    private fun failed(stage: String, error: Throwable) {
+        Log.e("KitchenCommander", stage, error)
         onMain {
             engineFailed = true
             core.voice(VoiceState.ERROR)
             core.updateWakeTest(WakeTestStatus.UNAVAILABLE)
-            core.log("Голосовой движок · ${error.message ?: error.javaClass.simpleName}")
+            core.log("$stage · ${error.message ?: error.javaClass.simpleName}")
             for (queue in listOf(urgentQueue, regularQueue)) {
                 while (true) {
                     val reply = queue.poll() ?: break
@@ -247,16 +267,57 @@ class KitchenSession : Service() {
         assets.open("voice/ru-ipa.tsv").bufferedReader().use { RussianSpeech(it.readText()) }
     }
 
-    private fun loadTts() = OfflineTts(
-        assets,
-        OfflineTtsConfig(model = OfflineTtsModelConfig(
-            numThreads = 2,
-            vits = OfflineTtsVitsModelConfig(
-                model = "voice/tts/dmitri.onnx",
-                tokens = "voice/tts/tokens.txt",
-            ),
-        ), maxNumSentences = 1),
-    )
+    private fun loadTts(voice: SpeechVoice): OfflineTts {
+        val (model, tokens) = when (voice) {
+            SpeechVoice.DMITRI -> "dmitri.onnx" to "tokens.txt"
+            SpeechVoice.DENIS -> "denis/denis.onnx" to "denis/tokens.txt"
+        }
+        return OfflineTts(
+            assets,
+            OfflineTtsConfig(model = OfflineTtsModelConfig(
+                numThreads = 2,
+                vits = OfflineTtsVitsModelConfig(
+                    model = "voice/tts/$model",
+                    tokens = "voice/tts/$tokens",
+                    noiseScale = if (voice == SpeechVoice.DENIS) 0.5f else 0.667f,
+                    noiseScaleW = if (voice == SpeechVoice.DENIS) 0.333f else 0.8f,
+                ),
+            ), maxNumSentences = 1),
+        )
+    }
+
+    private fun ttsForReply(): OfflineTts? {
+        val selected = core.state.value.preferences.speechVoice
+        if (activeSpeechVoice == selected) return tts
+        tts?.release()
+        tts = null
+        activeSpeechVoice = selected
+        tts = runCatching { loadTts(selected) }.onFailure { failure ->
+            onMain { core.log("Синтез речи · ${selected.label} · ${failure.message}") }
+        }.getOrNull() ?: if (selected == SpeechVoice.DMITRI) null else runCatching {
+            loadTts(SpeechVoice.DMITRI)
+        }.onFailure { failure ->
+            onMain { core.log("Синтез речи · ${SpeechVoice.DMITRI.label} · ${failure.message}") }
+        }.getOrNull()
+        return tts
+    }
+
+    private suspend fun playReply(reply: Reply) {
+        state(VoiceState.RESPONDING)
+        val played = ttsForReply()?.let { speak(it, reply.text) } == true
+        if (firstReply) {
+            Log.i("KitchenCommander", "Session audio initialized, first response played=$played")
+            firstReply = false
+        }
+        if (!played) {
+            onMain { core.playbackFailed(reply.text) }
+            if (reply.urgent) {
+                onMain { app.beep() }
+                delay(2600)
+            }
+        }
+        onMain { reply.finished?.invoke() }
+    }
 
     @SuppressLint("MissingPermission")
     private fun openMic(source: Int): AudioRecord {
@@ -275,7 +336,7 @@ class KitchenSession : Service() {
         return recorder
     }
 
-    private suspend fun listen(asr: OfflineRecognizer, vad: Vad, tts: OfflineTts?, threshold: Float, source: Int, healthy: () -> Unit) {
+    private suspend fun listen(asr: OfflineRecognizer, vad: Vad, threshold: Float, source: Int, healthy: () -> Unit) {
         val recorder = openMic(source)
         val pcm = ShortArray(WINDOW)
         val floats = FloatArray(WINDOW)
@@ -286,7 +347,6 @@ class KitchenSession : Service() {
         var chunks = 0
         var recording = false
         var silenced = false
-        var firstReply = true
         var checkSilencedAt = 0L
         var startedRecordingAt = 0L
         var lastReadAt = 0L
@@ -294,28 +354,31 @@ class KitchenSession : Service() {
         var loggedOffCapture = false
         var signalSeen = false
         var lastSignalAt = 0L
+        val configurationChanged = AtomicBoolean(true)
+        val routingListener = AudioRouting.OnRoutingChangedListener { configurationChanged.set(true) }
+        val recordingCallback = object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                configurationChanged.set(true)
+            }
+        }
         try {
+            recorder.addOnRoutingChangedListener(routingListener, app.handler)
+            if (Build.VERSION.SDK_INT >= 29) {
+                recorder.registerAudioRecordingCallback(mainExecutor, recordingCallback)
+            }
             while (scope.isActive) {
                 val reply = urgentQueue.poll() ?: regularQueue.poll()
                 if (reply != null) {
                     if (recording) {
-                        recorder.stop()
+                        try {
+                            audioOperation("Не удалось приостановить запись") { recorder.stop() }
+                        } catch (e: AudioFailure) {
+                            (if (reply.urgent) urgentQueue else regularQueue).addFirst(reply)
+                            throw e
+                        }
                         recording = false
                     }
-                    state(VoiceState.RESPONDING)
-                    val played = tts != null && speak(tts, reply.text)
-                    if (firstReply) {
-                        Log.i("KitchenCommander", "Session audio initialized, first response played=$played")
-                        firstReply = false
-                    }
-                    if (!played) {
-                        onMain { core.playbackFailed(reply.text) }
-                        if (reply.urgent) {
-                            onMain { app.beep() }
-                            delay(2600)
-                        }
-                    }
-                    onMain { reply.finished?.invoke() }
+                    playReply(reply)
                     delay(120)
                     vad.reset()
                     lookback.clear()
@@ -324,7 +387,7 @@ class KitchenSession : Service() {
                 }
                 if (core.state.value.preferences.vad != threshold) return
                 if (!recording) {
-                    recorder.startRecording()
+                    audioOperation("Запись не запустилась") { recorder.startRecording() }
                     if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw AudioFailure("Запись не запустилась")
                     recording = true
                     startedRecordingAt = SystemClock.elapsedRealtime()
@@ -334,16 +397,25 @@ class KitchenSession : Service() {
                     checkSilencedAt = 0
                     state(if (silenced) VoiceState.PAUSED else VoiceState.IDLE)
                 }
-                if (SystemClock.elapsedRealtime() >= checkSilencedAt) {
+                val changed = configurationChanged.getAndSet(false)
+                if (changed || SystemClock.elapsedRealtime() >= checkSilencedAt) {
                     checkSilencedAt = SystemClock.elapsedRealtime() + 1000
                     val nowOff = !power.isInteractive
+                    if (!nowOff) probedLockedCapture = false
                     if (screenOff != nowOff) {
                         screenOff = nowOff
                         loggedOffCapture = false
                         lastSignalAt = SystemClock.elapsedRealtime()
+                        signalSeen = false
                     }
-                    val dropped = Build.VERSION.SDK_INT >= 29 && recorder.activeRecordingConfiguration?.isClientSilenced == true
-                    if (silenced != dropped) {
+                    val dropped = Build.VERSION.SDK_INT >= 29 && audioOperation("Не удалось проверить состояние микрофона") {
+                        recorder.activeRecordingConfiguration?.isClientSilenced == true
+                    }
+                    if (silenced != dropped || changed) {
+                        if (silenced != dropped) {
+                            val message = if (dropped) "Android приостановил микрофон." else "Android восстановил микрофон."
+                            onMain { core.log(message) }
+                        }
                         silenced = dropped
                         startedRecordingAt = SystemClock.elapsedRealtime()
                         lastReadAt = startedRecordingAt
@@ -355,7 +427,9 @@ class KitchenSession : Service() {
                         state(if (silenced) VoiceState.PAUSED else VoiceState.IDLE)
                     }
                 }
-                val count = recorder.read(pcm, used, WINDOW - used, AudioRecord.READ_NON_BLOCKING)
+                val count = audioOperation("Сбой чтения микрофона") {
+                    recorder.read(pcm, used, WINDOW - used, AudioRecord.READ_NON_BLOCKING)
+                }
                 if (count < 0) throw AudioFailure("Сбой чтения ($count)")
                 val capturedAt = SystemClock.elapsedRealtime()
                 if (count == 0) {
@@ -370,7 +444,7 @@ class KitchenSession : Service() {
                 if (used < WINDOW) continue
                 used = 0
                 if (silenced) continue
-                if (capturedAt - startedRecordingAt >= AUDIO_STALL_MS) healthy()
+                if (capturedAt - startedRecordingAt >= LOCKED_SILENCE_MS * 2) healthy()
                 var energy = 0f
                 for (i in floats.indices) {
                     floats[i] = pcm[i] / 32768f
@@ -379,8 +453,12 @@ class KitchenSession : Service() {
                 if (energy > 0f) {
                     lastSignalAt = capturedAt
                     signalSeen = true
-                } else if (screenOff && signalSeen && capturedAt - lastSignalAt >= LOCKED_SILENCE_MS) {
-                    throw AudioFailure("Микрофон начал возвращать только нули после блокировки")
+                } else if (screenOff) {
+                    val zeroFor = capturedAt - lastSignalAt
+                    if (signalSeen && zeroFor >= LOCKED_SILENCE_MS || !probedLockedCapture && zeroFor >= LOCKED_PROBE_MS) {
+                        probedLockedCapture = true
+                        throw AudioFailure("Микрофон возвращает только нули после блокировки")
+                    }
                 }
                 if (screenOff && !loggedOffCapture) {
                     Log.i("KitchenCommander", "Microphone PCM frame received with screen off")
@@ -399,7 +477,8 @@ class KitchenSession : Service() {
                     val speechStartedAt = (capturedAt - elapsedSinceSpeechStarted).coerceAtLeast(startedRecordingAt)
                     val input = lookback.before(speechStartSample, PRE_ROLL) + speech.samples
                     val samples = if (speech.samples.size < RATE) input.copyOf(input.size + SHORT_ASR_TAIL) else input
-                    val stream = asr.createStream()
+                    val hints = core.state.value.recognitionHints()
+                    val stream = if (hints.isEmpty()) asr.createStream() else asr.createStream(hints.joinToString("/"))
                     val text = try {
                         stream.acceptWaveform(samples, RATE)
                         asr.decode(stream)
@@ -416,7 +495,11 @@ class KitchenSession : Service() {
                                     app.handler.removeCallbacks(wakeTestTimeout)
                                     if (testOnly) stopSelf()
                                 } else if (!testOnly && core.state.value.wakeTest?.active != true) {
+                                    val timerCount = core.state.value.timers.size
                                     core.heard(text, speechStartedAt)
+                                    if (BuildConfig.DEBUG && !power.isInteractive && core.state.value.timers.size > timerCount) {
+                                        Log.d("KitchenCommander", "Voice command started a timer with the screen off")
+                                    }
                                 }
                             }
                         } finally {
@@ -429,12 +512,18 @@ class KitchenSession : Service() {
                 }
                 wakeReply(vad)?.let(regularQueue::offer)
             }
-        } catch (e: IllegalStateException) {
-            throw AudioFailure("Аудиозахват прерван", e)
         } finally {
+            if (Build.VERSION.SDK_INT >= 29) runCatching { recorder.unregisterAudioRecordingCallback(recordingCallback) }
+            runCatching { recorder.removeOnRoutingChangedListener(routingListener) }
             if (recording) runCatching { recorder.stop() }
             recorder.release()
         }
+    }
+
+    private inline fun <T> audioOperation(message: String, operation: () -> T): T = try {
+        operation()
+    } catch (e: RuntimeException) {
+        throw AudioFailure(message, e)
     }
 
     private fun wakeReply(vad: Vad): Reply? {
@@ -525,7 +614,8 @@ class KitchenSession : Service() {
         private const val SHORT_ASR_TAIL = 1920
         private const val MAX_SPEECH_SECONDS = 12
         private const val AUDIO_STALL_MS = 2500L
-        private const val LOCKED_SILENCE_MS = 8000L
+        private const val LOCKED_SILENCE_MS = 12000L
+        private const val LOCKED_PROBE_MS = 30000L
         private const val WAKE_REPLY_DELAY_MS = 600L
         private const val WAKE_LEASE_MS = 30 * 60 * 1000L
         private const val WAKE_REFRESH_MS = 20 * 60 * 1000L

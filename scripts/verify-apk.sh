@@ -16,6 +16,8 @@ fi
 archive=$(unzip -Z1 "$apk")
 for item in lib/arm64-v8a/libonnxruntime.so lib/arm64-v8a/libsherpa-onnx-jni.so \
   assets/voice/asr/encoder.onnx assets/voice/asr/decoder.onnx assets/voice/asr/joiner.onnx assets/voice/asr/tokens.txt \
-  assets/voice/silero.onnx assets/voice/tts/dmitri.onnx assets/voice/tts/tokens.txt assets/voice/ru-ipa.tsv; do
+  assets/voice/silero.onnx assets/voice/tts/dmitri.onnx assets/voice/tts/tokens.txt \
+  assets/voice/tts/denis/denis.onnx assets/voice/tts/denis/tokens.txt assets/voice/tts/denis/MODEL_CARD \
+  assets/voice/ru-bpe.vocab assets/voice/ru-ipa.tsv; do
     grep -Fx "$item" <<< "$archive"
 done

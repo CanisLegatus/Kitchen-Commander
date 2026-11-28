@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 enum class VoiceState { OFFLINE, INITIALIZING, IDLE, COMMAND_LISTENING, RECOGNIZING, PROCESSING, RESPONDING, PAUSED, ERROR, RECOVERING }
 enum class Personality { COMMANDER, CLASSIC }
 enum class Theme { SYSTEM, LIGHT, DARK }
+enum class SpeechVoice(val label: String) { DMITRI("Дмитрий"), DENIS("Денис") }
 
 data class Preferences(
     val personality: Personality = Personality.COMMANDER,
@@ -15,6 +16,7 @@ data class Preferences(
     val wakePhrase: String = "",
     val vad: Float = 0.5f,
     val theme: Theme = Theme.SYSTEM,
+    val speechVoice: SpeechVoice = SpeechVoice.DMITRI,
 ) {
     val wakeLabel get() = wakePhrase.ifBlank { Intent.DEFAULT_WAKE }
 
@@ -43,7 +45,19 @@ data class KitchenState(
     val recipe: RecipeProgress? = null,
     val journal: List<JournalEntry> = emptyList(),
     val preferences: Preferences = Preferences(),
-)
+) {
+    fun recognitionHints(): List<String> {
+        val testPhrase = wakeTest?.takeIf { it.active }?.phrase
+        val phrases = if (testPhrase != null) listOf(testPhrase) else {
+            val replies = recipe?.takeIf { it.waiting }?.let {
+                listOf("готово", "следующий шаг") + it.recipe.steps.getOrNull(it.step - 1)?.replies.orEmpty()
+            }.orEmpty()
+            listOf(preferences.wakeLabel) + replies + timers.take(6).map { it.name }
+        }
+        return phrases.map(Intent::normalize)
+            .filter { it.length in 2..40 && it.all { char -> char in 'а'..'я' || char == ' ' } }.distinct()
+    }
+}
 
 interface KitchenOutput {
     fun acknowledgeWake()
@@ -131,10 +145,14 @@ class Commander(
         }
 
         val activation = Intent.activation(text, preferences.wakePhrase)
-        val command = Intent.parse(activation ?: normalized)
-        val recipeCommand = recipe.progress() != null && command in setOf(
-            Command.Simple.NEXT, Command.Simple.REPEAT_STEP, Command.Simple.STOP_RECIPE,
-        )
+        val progress = recipe.progress()
+        val command = Intent.parse(activation ?: normalized, recipe.expectedReplies(), progress?.waiting == true,
+            activated = activation != null || hasFollowup, activeTimerNames = state.value.timers.map { it.name })
+        val recipeCommand = when (command) {
+            Command.Simple.NEXT -> progress?.waiting == true
+            Command.Simple.REPEAT_STEP, Command.Simple.STOP_RECIPE -> progress != null
+            else -> false
+        }
         log("Фраза · $text")
         if (activation == null && !hasFollowup && !recipeCommand) {
             if (command != Command.Simple.UNKNOWN) {

@@ -5,6 +5,7 @@ class RussianSpeech(dictionary: String) {
     private val lexicon = dictionary.lineSequence().filter { it.isNotBlank() && !it.startsWith("#") }
         .associate { it.substringBefore('\t') to it.substringAfter('\t') }
     private val pieces = Regex("[а-яёa-z]+|[0-9]+|[,.!?;:—-]")
+    private val clitics = setOf("в", "во", "к", "ко", "с", "со", "у", "из", "на", "по", "за", "до", "для", "и", "а", "же", "бы", "ли")
 
     fun phonemes(text: String): Array<IntArray> {
         val sentences = mutableListOf<IntArray>()
@@ -25,7 +26,10 @@ class RussianSpeech(dictionary: String) {
                 else -> {
                     if (phrase.isNotEmpty()) phrase.append(' ')
                     val expanded = token.toLongOrNull()?.let(::russianNumber) ?: token
-                    phrase.append(expanded.split(' ').joinToString(" ") { lexicon[it] ?: fallback(it) })
+                    phrase.append(expanded.split(' ').joinToString(" ") {
+                        val ipa = lexicon[it] ?: fallback(it)
+                        if (it in clitics) ipa.replace("ˈ", "") else ipa
+                    })
                 }
             }
         }

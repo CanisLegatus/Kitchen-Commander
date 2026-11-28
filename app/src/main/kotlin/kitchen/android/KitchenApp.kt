@@ -26,6 +26,7 @@ import kitchen.KitchenOutput
 import kitchen.Personality
 import kitchen.Preferences
 import kitchen.Recipe
+import kitchen.SpeechVoice
 import kitchen.Theme
 import kitchen.TimerEngine
 import kitchen.TimerStore
@@ -100,12 +101,13 @@ class KitchenApp : Application(), KitchenOutput {
         wakePhrase = settings.getString("wakePhrase", "").orEmpty(),
         vad = settings.getFloat("vad", 0.5f),
         theme = enumValues<Theme>().firstOrNull { it.name == settings.getString("theme", "") } ?: Theme.SYSTEM,
+        speechVoice = SpeechVoice.entries.firstOrNull { it.name == settings.getString("speechVoice", "") } ?: SpeechVoice.DMITRI,
     )
 
     fun savePreferences(value: Preferences) {
         settings.edit().putString("personality", value.personality.name).putFloat("volume", value.volume)
             .putFloat("speed", value.speed).putFloat("pitch", value.pitch).putString("wakePhrase", value.wakePhrase)
-            .putFloat("vad", value.vad).putString("theme", value.theme.name).apply()
+            .putFloat("vad", value.vad).putString("theme", value.theme.name).putString("speechVoice", value.speechVoice.name).apply()
         val wakeChanged = value.wakePhrase != commander.state.value.preferences.wakePhrase
         commander.preferences(value)
         if (wakeChanged) session?.refreshNotice()
