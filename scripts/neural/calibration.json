@@ -1,0 +1,6 @@
+{
+  "ridge": 0.01,
+  "direction_weight": 0.85,
+  "cosine": 0.82,
+  "margin": 0.035
+}

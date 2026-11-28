@@ -99,7 +99,8 @@ def embed(runtime, tokenizer, phrases):
         start = time.perf_counter_ns()
         outputs.append(runtime.run(None, inputs)[0][0])
         timings.append((time.perf_counter_ns() - start) / 1e6)
-    return np.stack(outputs), np.percentile(timings[5:], [50, 95]).round(3).tolist()
+    warm = timings[5:] if len(timings) > 5 else timings
+    return np.stack(outputs), np.percentile(warm, [50, 95]).round(3).tolist()
 
 
 def fit_directions(references, example_labels, ridge):
@@ -225,8 +226,14 @@ def main(args):
     np.testing.assert_allclose(float_padded, baseline[:12], atol=2e-5, rtol=1e-4)
 
     ref_end, dev_end = len(reference), len(reference) + len(tuning)
-    ridge, weight, threshold, margin = calibrate(int_vectors[:ref_end], labels[:ref_end], int_vectors[ref_end:dev_end],
-                                                phrases[ref_end:dev_end], labels[ref_end:dev_end])
+    if args.calibrate:
+        ridge, weight, threshold, margin = calibrate(
+            int_vectors[:ref_end], labels[:ref_end], int_vectors[ref_end:dev_end],
+            phrases[ref_end:dev_end], labels[ref_end:dev_end],
+        )
+    else:
+        pinned = json.loads((HERE / "calibration.json").read_text())
+        ridge, weight, threshold, margin = (pinned[key] for key in ("ridge", "direction_weight", "cosine", "margin"))
     int_directions = fit_directions(int_vectors[:ref_end], labels[:ref_end], ridge)
     report = {
         "source_revision": args.revision,
@@ -265,7 +272,7 @@ def main(args):
             table.write(f"{label}\t{phrase}\t" + ",".join(format(value, ".9g") for value in vector) + "\n")
     scenarios = ["макароны на две минуты", "накинь пельмешкам пару минут", "добавь им минутку",
                  "все управился", "не готово"]
-    scenario_vectors, _ = embed(quantized, tokenizer, scenarios + scenarios[:1])
+    scenario_vectors, _ = embed(quantized, tokenizer, scenarios)
     with (output / "scenarios.tsv").open("w") as table:
         for phrase, vector in zip(scenarios, scenario_vectors):
             table.write(phrase + "\t" + ",".join(format(value, ".9g") for value in vector) + "\n")
@@ -282,4 +289,5 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("revision")
+    parser.add_argument("--calibrate", action="store_true", help="Repeat the grid search on the tuning split")
     main(parser.parse_args())
