@@ -26,7 +26,9 @@ class NativeVoiceTest {
             "Коммандер, закончили готовить!" to Command.Simple.STOP,
         )
         val wakeOnly = "Коммандер!"
-        val audioPhrases = expected.keys + wakeOnly
+        val customWake = "Макароны"
+        val customAudio = "$customWake!"
+        val audioPhrases = expected.keys + listOf(wakeOnly, customAudio)
         val process = ProcessBuilder(python, root.resolve("scripts/smoke-voice.py").toString(), voice.toString())
             .redirectError(ProcessBuilder.Redirect.INHERIT).start()
         process.outputStream.bufferedWriter().use {
@@ -43,8 +45,11 @@ class NativeVoiceTest {
             val item = entry.jsonObject
             val phrase = item.getValue("phrase").jsonPrimitive.content
             val transcript = item.getValue("transcript").jsonPrimitive.content
-            if (phrase == wakeOnly) assertEquals("", Intent.activation(transcript), transcript)
-            else assertEquals(expected[phrase], Intent.activation(transcript)?.let(Intent::parse), transcript)
+            when (phrase) {
+                wakeOnly -> assertEquals("", Intent.activation(transcript), transcript)
+                customAudio -> assertEquals("", Intent.activation(transcript, customWake), transcript)
+                else -> assertEquals(expected[phrase], Intent.activation(transcript)?.let(Intent::parse), transcript)
+            }
         }
 
         var now = 1000L
@@ -79,7 +84,11 @@ class NativeVoiceTest {
         core.tick()
         assertEquals("макароны", completed.single().name)
         assertTrue(output.last().contains("Макароны"))
-        core.heard(commands.last().jsonObject.getValue("transcript").jsonPrimitive.content)
+        core.prepareWakeTest(customWake)
+        core.updateWakeTest(WakeTestStatus.LISTENING)
+        assertTrue(core.receivedWakeTest(commands.last().jsonObject.getValue("transcript").jsonPrimitive.content))
+        assertEquals(WakeTestStatus.MATCHED, core.state.value.wakeTest?.status)
+        core.heard(commands[3].jsonObject.getValue("transcript").jsonPrimitive.content)
         core.voice(VoiceState.IDLE)
         assertEquals(VoiceState.COMMAND_LISTENING, core.state.value.voice)
         assertTrue(wakeAcknowledged)

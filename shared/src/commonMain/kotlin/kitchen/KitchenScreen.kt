@@ -54,6 +54,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -70,7 +71,6 @@ import kitchen.resources.settings
 import kitchen.resources.start_session
 import kitchen.resources.stop_session
 import kitchen.resources.timer_title
-import kitchen.resources.wake_hint
 import org.jetbrains.compose.resources.stringResource
 
 data class DeviceStatus(val microphone: Boolean, val notifications: Boolean, val exact: Boolean, val battery: Boolean, val version: String)
@@ -85,6 +85,9 @@ data class KitchenActions(
     val batterySettings: () -> Unit,
     val permissionSettings: () -> Unit,
     val formatTime: (Long) -> String,
+    val testWake: (String) -> Unit,
+    val cancelWake: () -> Unit,
+    val previewVoice: () -> Unit,
 )
 
 private val night = darkColorScheme(
@@ -117,6 +120,7 @@ fun KitchenScreen(state: KitchenState, recipes: List<Recipe>, device: DeviceStat
         BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             var tab by rememberSaveable { mutableIntStateOf(0) }
             var add by rememberSaveable { mutableStateOf(false) }
+            var guide by rememberSaveable { mutableStateOf(false) }
             val wide = maxWidth >= 740.dp
             val names = listOf(stringResource(Res.string.kitchen), stringResource(Res.string.recipes),
                 stringResource(Res.string.journal), stringResource(Res.string.settings))
@@ -158,7 +162,9 @@ fun KitchenScreen(state: KitchenState, recipes: List<Recipe>, device: DeviceStat
                                 }
                                 1 -> Recipes(state, recipes, actions)
                                 2 -> Journal(state, actions)
-                                3 -> SettingsPanel(state.preferences, device, actions)
+                                3 -> if (guide) {
+                                    VoiceGuide(state.preferences.wakeLabel) { guide = false }
+                                } else SettingsPanel(state, device, actions) { guide = true }
                             }
                         }
                     }
@@ -223,7 +229,7 @@ private fun SessionPanel(state: KitchenState, actions: KitchenActions) {
             Text(when {
                 state.voiceFeedback.isNotBlank() -> state.voiceFeedback
                 state.voice == VoiceState.COMMAND_LISTENING -> "Говори команду."
-                else -> state.phrase.ifBlank { stringResource(Res.string.wake_hint) }
+                else -> state.phrase.ifBlank { "Скажи «${state.preferences.wakeLabel}, макароны на две минуты»" }
             }, color = colors.onPrimaryContainer, style = MaterialTheme.typography.bodyLarge)
             Button(actions.session, Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
                 Text(stringResource(if (state.session) Res.string.stop_session else Res.string.start_session))
@@ -368,8 +374,12 @@ private fun Journal(state: KitchenState, actions: KitchenActions) {
 }
 
 @Composable
-private fun SettingsPanel(value: Preferences, device: DeviceStatus, actions: KitchenActions) {
+private fun SettingsPanel(state: KitchenState, device: DeviceStatus, actions: KitchenActions, openGuide: () -> Unit) {
+    val value = state.preferences
     Text(stringResource(Res.string.settings), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    FilledTonalButton(openGuide) { Text("Голосовые команды") }
+    WakeSettings(state, actions)
+    HorizontalDivider()
     Text("Режим общения", fontWeight = FontWeight.Bold)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Personality.entries.forEach {
@@ -380,7 +390,10 @@ private fun SettingsPanel(value: Preferences, device: DeviceStatus, actions: Kit
     Text("Громкость · ${(value.volume * 100).toInt()}%")
     Slider(value.volume, { actions.save(value.copy(volume = it)) })
     Text("Скорость речи · ${(value.speed * 100).toInt()}%")
-    Slider(value.speed, { actions.save(value.copy(speed = it)) }, valueRange = 0.75f..1.35f)
+    Slider(value.speed, { actions.save(value.copy(speed = it)) }, valueRange = Preferences.speedRange, steps = 21)
+    Text("Тембр · высота голоса ${(value.pitch * 100).toInt()}%")
+    Slider(value.pitch, { actions.save(value.copy(pitch = it)) }, valueRange = Preferences.pitchRange, steps = 9)
+    if (state.session) TextButton(actions.previewVoice) { Text("Послушать голос") }
     Text("Чувствительность микрофона · ${((1f - value.vad) * 100).toInt()}%")
     Slider(1f - value.vad, { actions.save(value.copy(vad = 1f - it)) }, valueRange = 0.3f..0.65f)
     Text("Тема", fontWeight = FontWeight.Bold)
@@ -398,9 +411,82 @@ private fun SettingsPanel(value: Preferences, device: DeviceStatus, actions: Kit
     Text("Точные будильники · ${if (device.exact) "разрешены" else "возможны задержки в фоне"}")
     if (!device.exact) TextButton(actions.exactSettings) { Text("Настроить будильники") }
     Text("Батарея · ${if (device.battery) "без оптимизации" else "системная оптимизация"}")
-    TextButton(actions.batterySettings) { Text("Настройки энергопотребления") }
+    TextButton(actions.batterySettings) {
+        Text(if (device.battery) "Настройки энергопотребления" else "Разрешить фоновую работу")
+    }
+    Text("На HyperOS проверь, что для Kitchen Commander выбрано «Без ограничений» в настройках батареи приложения.",
+        style = MaterialTheme.typography.bodySmall)
     HorizontalDivider()
     Text("Голосовые модели", fontWeight = FontWeight.Bold)
     Text("Sherpa-ONNX · Zipformer RU INT8 · Silero VAD INT8 · Piper Dmitri INT8")
     Text("Версия ${device.version}", style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun WakeSettings(state: KitchenState, actions: KitchenActions) {
+    val value = state.preferences
+    var field by rememberSaveable(value.wakePhrase) { mutableStateOf(value.wakePhrase) }
+    val input = field.trim()
+    val valid = input.isEmpty() || Intent.validWakePhrase(input)
+    val test = state.wakeTest
+    val testing = test?.active == true
+    val testPhrase = input.ifBlank { Intent.DEFAULT_WAKE }
+    Text("Слово активации", fontWeight = FontWeight.Bold)
+    OutlinedTextField(field, { field = it.take(32) }, label = { Text("Своё слово активации") },
+        placeholder = { Text(Intent.DEFAULT_WAKE) },
+        supportingText = { Text(if (valid) "Одно слово или короткая фраза. Пустое поле возвращает стандартные слова."
+            else "Введи до трёх слов из букв, от 2 до 32 знаков.") },
+        isError = !valid, singleLine = true, enabled = !testing, modifier = Modifier.fillMaxWidth())
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton({ actions.save(value.copy(wakePhrase = input)) },
+            enabled = valid && !testing && input != value.wakePhrase) { Text("Сохранить") }
+        TextButton(if (testing) actions.cancelWake else ({ actions.testWake(testPhrase) }),
+            enabled = testing || valid) { Text(if (testing) "Отменить" else "Проверить слово") }
+    }
+    if (test != null && test.phrase == testPhrase) {
+        val message = when (test.status) {
+            WakeTestStatus.PREPARING -> "Подключаю микрофон…"
+            WakeTestStatus.LISTENING -> "Произнеси «${test.phrase}»."
+            WakeTestStatus.MATCHED -> "Слово распознано · «${test.heard}»"
+            WakeTestStatus.NOT_MATCHED -> if (test.heard.isBlank()) "Речь не разобрана. Попробуй ещё раз."
+                else "Модель услышала «${test.heard}». Попробуй ещё раз или выбери другое слово."
+            WakeTestStatus.TIMEOUT -> "За время проверки речь не распознана. Попробуй ещё раз."
+            WakeTestStatus.UNAVAILABLE -> "Микрофон недоступен. Проверь разрешение приложения."
+        }
+        Text(message, modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
+    }
+}
+
+@Composable
+private fun VoiceGuide(wake: String, back: () -> Unit) {
+    TextButton(back) { Text("Назад к настройкам") }
+    Text("Голосовые команды", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    Text("Начни кухонную сессию. Произнеси «$wake» с командой или скажи слово отдельно, сделай короткую паузу и продолжи в течение 12 секунд.")
+    val sections = listOf(
+        "Запуск таймеров" to listOf(
+            "«$wake, макароны на две минуты»",
+            "«Засеки тридцать секунд»",
+            "«Заведи таймер для риса на минуту»",
+            "«Курица на час двадцать минут»",
+        ),
+        "Изменение и отмена" to listOf(
+            "«Добавь рису две минуты» / «Убавь рису минуту»",
+            "«Измени рис на пять минут» — установить новый остаток",
+            "«Поставь на паузу рис» / «Возобнови рис»",
+            "«Запусти заново рис» / «Удали рис»",
+            "«Отмени все таймеры» — затем ответь «Подтверждаю»",
+        ),
+        "Статус" to listOf("«Перечисли таймеры»", "«Сколько ещё рису?»", "«Когда будут готовы пельмешки?»"),
+        "Рецепты" to listOf(
+            "«Запусти рецепт пельмени» / «Готовим макароны» / «Готовим яйца»",
+            "Во время рецепта можно сказать «Готово», «Дальше», «Повтори шаг» или «Останови рецепт» без активации.",
+        ),
+        "Сессия" to listOf("«Какие команды»", "«Повтори ответ»", "«Выключи микрофон» — таймеры продолжат отсчёт"),
+    )
+    sections.forEach { (title, examples) ->
+        HorizontalDivider()
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        examples.forEach { Text(it) }
+    }
+    Text("При совпадении названий Коммандер спросит номер таймера. Для своего слова активации есть проверка в настройках.")
 }

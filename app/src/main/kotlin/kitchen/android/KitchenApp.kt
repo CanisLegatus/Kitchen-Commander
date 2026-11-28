@@ -85,17 +85,30 @@ class KitchenApp : Application(), KitchenOutput {
         ))
     }
 
+    private fun savedSpeechSpeed(): Float {
+        val default = Preferences().speed
+        val saved = settings.getFloat("speed", default)
+        // Older settings writes persisted the old default along with unrelated preferences.
+        return if (!settings.contains("pitch") && saved == 1.05f) default else saved.coerceIn(Preferences.speedRange)
+    }
+
     fun readPreferences() = Preferences(
         personality = enumValues<Personality>().firstOrNull { it.name == settings.getString("personality", "") } ?: Personality.COMMANDER,
-        volume = settings.getFloat("volume", 0.9f), speed = settings.getFloat("speed", 1.05f),
+        volume = settings.getFloat("volume", 0.9f),
+        speed = savedSpeechSpeed(),
+        pitch = settings.getFloat("pitch", 1f).coerceIn(Preferences.pitchRange),
+        wakePhrase = settings.getString("wakePhrase", "").orEmpty(),
         vad = settings.getFloat("vad", 0.5f),
         theme = enumValues<Theme>().firstOrNull { it.name == settings.getString("theme", "") } ?: Theme.SYSTEM,
     )
 
     fun savePreferences(value: Preferences) {
         settings.edit().putString("personality", value.personality.name).putFloat("volume", value.volume)
-            .putFloat("speed", value.speed).putFloat("vad", value.vad).putString("theme", value.theme.name).apply()
+            .putFloat("speed", value.speed).putFloat("pitch", value.pitch).putString("wakePhrase", value.wakePhrase)
+            .putFloat("vad", value.vad).putString("theme", value.theme.name).apply()
+        val wakeChanged = value.wakePhrase != commander.state.value.preferences.wakePhrase
         commander.preferences(value)
+        if (wakeChanged) session?.refreshNotice()
     }
 
     fun exactAllowed() = Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
@@ -130,7 +143,7 @@ class KitchenApp : Application(), KitchenOutput {
 
     override fun say(text: String, urgent: Boolean, finished: (() -> Unit)?) {
         val current = session
-        if (current == null) {
+        if (current == null || current.testOnly) {
             if (urgent) beep()
             finished?.invoke()
         } else current.say(text, urgent, finished)
@@ -168,18 +181,24 @@ class KitchenApp : Application(), KitchenOutput {
         }
     }
 
-    fun sessionNotice(): Notification {
+    fun updateSessionNotice(testOnly: Boolean, status: String?) {
+        notices.notify(SESSION_NOTICE_ID, sessionNotice(testOnly, status))
+    }
+
+    fun sessionNotice(testOnly: Boolean, status: String? = null): Notification {
         val stop = PendingIntent.getService(this, 3, Intent(this, KitchenSession::class.java).setAction(KitchenSession.STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, SESSION_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Кухонная сессия активна")
-            .setContentText("Скажи «Коммандер»")
+            .setContentTitle(if (testOnly) "Проверка слова активации" else "Кухонная сессия активна")
+            .setContentText(status ?: if (testOnly) "Произнеси слово в настройках"
+                else "Скажи «${commander.state.value.preferences.wakeLabel}»")
             .setContentIntent(launchIntent()).setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Завершить", stop).build()).build()
     }
 
     companion object {
+        const val SESSION_NOTICE_ID = 1
         private const val SESSION_CHANNEL = "session"
         private const val TIMER_CHANNEL = "timer"
     }

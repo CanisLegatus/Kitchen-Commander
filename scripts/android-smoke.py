@@ -62,6 +62,10 @@ def capture(file):
 try:
     adb("install", "-r", sys.argv[1], timeout=120)
     adb("shell", "pm", "clear", package)
+    adb("shell", "run-as", package, "mkdir", "-p", "shared_prefs")
+    subprocess.run(["adb", "shell", "run-as", package, "tee", "shared_prefs/settings.xml"],
+                   input='<map><float name="pitch" value="0.9"/><float name="speed" value="0.6"/></map>',
+                   text=True, check=True, stdout=subprocess.DEVNULL, timeout=20)
     adb("shell", "pm", "grant", package, "android.permission.RECORD_AUDIO")
     adb("shell", "pm", "grant", package, "android.permission.POST_NOTIFICATIONS")
     adb("shell", "wm", "dismiss-keyguard")
@@ -69,18 +73,34 @@ try:
     print(adb("shell", "am", "start", "-W", "-n", activity))
     text("Kitchen Commander")
     capture("kitchen-start.png")
+    tap("Настройки")
+    tap("Голосовые команды")
+    text("Запуск таймеров")
+    tap("Назад к настройкам")
+    tap("Проверить слово")
+    text("Произнеси «Коммандер».", timeout=75)
+    assert foreground()
+    tap("Отменить")
+    until(lambda: not foreground())
+    tap("Кухня")
     create("Pasta", "Секунды", 90)
     create("Dumplings", "Минуты", 10)
     tap("Начать сессию")
     until(foreground)
     text("Слушаю слово активации", timeout=75)
-    assert "first response played=true" in adb("logcat", "-d", "-s", "KitchenCommander:I")
+    voice_log = adb("logcat", "-d", "-s", "KitchenCommander:I")
+    assert "first response played=true" in voice_log
+    assert "Voice pitch applied: 0.9" in voice_log
     capture("kitchen-screen.png")
     (output / "memory.txt").write_text(adb("shell", "dumpsys", "meminfo", package))
     adb("shell", "input", "keyevent", "KEYCODE_HOME")
     adb("shell", "input", "keyevent", "KEYCODE_SLEEP")
     try:
         until(foreground)
+        until(
+            lambda: "Microphone PCM frame received with screen off" in adb("logcat", "-d", "-s", "KitchenCommander:I"),
+            timeout=25, description="PCM frames from the microphone with the display off",
+        )
         until(lambda: "timer-" in adb("shell", "dumpsys", "notification"), timeout=110)
         assert foreground()
     finally:
@@ -93,7 +113,7 @@ try:
     adb("shell", "am", "force-stop", package)
     adb("shell", "am", "start", "-W", "-n", activity)
     text("Dumplings")
-    print("PASS: app, permissions, foreground microphone service, screen-off timer, and restored timer")
+    print("PASS: command guide, temporary wake-word test, foreground microphone recording with the display off, and restored timer")
 except Exception:
     try:
         capture("failure.png")

@@ -70,6 +70,11 @@ class TimerEngine(private val clock: KitchenClock, private val store: TimerStore
             Command.Action.RESUME -> if (timer.status == TimerStatus.PAUSED)
                 schedule(timer, remaining, TimerStatus.RUNNING) else timer
             Command.Action.RESET -> schedule(timer.copy(durationMs = timer.originalMs), timer.originalMs, timer.status)
+            Command.Action.SET -> {
+                require(seconds in 1..86400)
+                val duration = seconds * 1000
+                schedule(timer.copy(durationMs = duration), duration, timer.status)
+            }
             Command.Action.ADD, Command.Action.SUBTRACT -> {
                 val delta = seconds * 1000 * if (action == Command.Action.ADD) 1 else -1
                 schedule(timer.copy(durationMs = (timer.durationMs + delta).coerceIn(1, 86400000)),

@@ -4,7 +4,7 @@
 
 Kitchen Commander is an offline Russian voice assistant for cooking. Start a kitchen session, put the phone down, and run several named timers or follow a recipe by voice.
 
-[Download the signed Android ARM64 APK](https://github.com/CanisLegatus/Kitchen-Commander/releases/download/v0.1.1/Kitchen-Commander-v0.1.1-android-arm64.apk) · [Release and SHA-256](https://github.com/CanisLegatus/Kitchen-Commander/releases/tag/v0.1.1)
+[Download the signed Android ARM64 APK](https://github.com/CanisLegatus/Kitchen-Commander/releases/download/v0.1.2/Kitchen-Commander-v0.1.2-android-arm64.apk) · [Release and SHA-256](https://github.com/CanisLegatus/Kitchen-Commander/releases/tag/v0.1.2)
 
 ## What it does
 
@@ -29,7 +29,7 @@ Kitchen Commander is an offline Russian voice assistant for cooking. Start a kit
 - «Коммандер, готовим пельмени». Когда Коммандер попросит подтверждение, ответь «Готово».
 - «Коммандер, закончили готовить». Сессия остановится, а активные таймеры продолжат отсчёт.
 
-Полный список приведён в [голосовом протоколе](docs/voice-protocol.md).
+Полный список есть в приложении в разделе **Настройки → Голосовые команды** и в [голосовом протоколе](docs/voice-protocol.md). Там же в настройках можно задать и проверить своё слово активации, изменить скорость и высоту голоса.
 
 ## Troubleshooting
 

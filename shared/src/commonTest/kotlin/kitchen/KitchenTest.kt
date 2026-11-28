@@ -200,6 +200,53 @@ class KitchenTest {
     }
 
     @Test
+    fun customActivationUsesTheSameMatcherAsTheMicrophoneTest() {
+        val clock = Clock()
+        val engine = TimerEngine(clock, Store())
+        val output = Output()
+        val commander = Commander(clock, engine, emptyList(), output, Preferences(wakePhrase = "Кухонный шеф"))
+        commander.session(true)
+        commander.heard("Коммандер, рис на минуту")
+        assertTrue(engine.active().isEmpty())
+        commander.prepareWakeTest("Кухонный шеф")
+        commander.updateWakeTest(WakeTestStatus.LISTENING)
+        assertFalse(commander.receivedWakeTest("Кухонный шеф", clock.elapsed() - 1))
+        assertTrue(commander.receivedWakeTest("Куханый шеф"))
+        assertEquals(WakeTestStatus.MATCHED, commander.state.value.wakeTest?.status)
+        assertTrue(engine.active().isEmpty())
+
+        commander.heard("Эй, куханый шеф, рис на минуту")
+        assertEquals(60_000L, engine.active().single().originalMs)
+        assertEquals("рис на минуту", Intent.activation("кАммандр, рис на минуту"))
+        assertEquals("виды", Intent.activation("коммандор виды"))
+        assertNull(Intent.activation("в кухне шеф", "кухонный шеф"))
+        assertNull(Intent.activation("это командир кухни"))
+        assertNull(Intent.activation("таймер рис на минуту", "коммандер"))
+        assertFalse(Intent.validWakePhrase("слово 123"))
+    }
+
+    @Test
+    fun expandedCommandsSetAnExactRemainingDurationAndAcceptMinorNameErrors() {
+        val clock = Clock()
+        val engine = TimerEngine(clock, Store())
+        val commander = Commander(clock, engine, emptyList(), Output(), Preferences())
+        commander.session(true)
+        commander.heard("Коммандер, заведи таймер для риса на минуту")
+        commander.heard("Коммандер, измени рис на пять минут")
+        assertEquals(300_000L, engine.active().single().remaining(clock.elapsed()))
+        commander.heard("Коммандер, поставь на паузу рис")
+        commander.heard("Коммандер, убавь рису минуту")
+        assertEquals(TimerStatus.PAUSED, engine.active().single().status)
+        assertEquals(240_000L, engine.active().single().heldMs)
+        commander.heard("Коммандер, возобнови рис")
+        assertEquals(TimerStatus.RUNNING, engine.active().single().status)
+        commander.heard("Коммандер, макароны на две минуты")
+        commander.heard("Коммандер, поставь на паузу макороны")
+        assertEquals(TimerStatus.PAUSED, engine.active().last().status)
+        assertEquals(Command.Simple.UNKNOWN, Intent.parse("рис на ноль минуту"))
+    }
+
+    @Test
     fun completionOutputsAnUrgentAnnouncement() {
         val clock = Clock()
         val timers = TimerEngine(clock, Store())

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2
+
+- Expand the speech speed range to 40–150%, default to 85%, and add pitch control at 75–125%.
+- Add an in-app voice command guide, more timer and recipe phrases, and recognition of variants such as «Каммандр» and «Коммандор».
+- Save a custom activation phrase and test it with live recognition in Settings.
+- Recover stalled microphone capture after screen lock, show background recording status, and offer a shortcut to the system's battery settings.
+
 ## 0.1.1
 
 - Preserve the onset of speech until Silero closes a segment and accept additional Russian wake-word variants.

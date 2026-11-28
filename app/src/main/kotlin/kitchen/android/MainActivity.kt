@@ -20,6 +20,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kitchen.DeviceStatus
 import kitchen.KitchenActions
 import kitchen.KitchenScreen
+import kitchen.WakeTestStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -30,15 +31,22 @@ class MainActivity : ComponentActivity() {
     private val app get() = application as KitchenApp
     private val device = mutableStateOf(DeviceStatus(false, false, false, false, BuildConfig.VERSION_NAME))
     private val packageUri get() = Uri.parse("package:$packageName")
+    private var pendingTest: String? = null
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         refreshPermissions()
-        if (device.value.microphone) startSession()
-        else app.commander.log("Разрешение на микрофон не получено.")
+        val test = pendingTest
+        pendingTest = null
+        if (device.value.microphone) startSession(test)
+        else {
+            app.commander.updateWakeTest(WakeTestStatus.UNAVAILABLE)
+            app.commander.log("Разрешение на микрофон не получено.")
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingTest = savedInstanceState?.getString(KitchenSession.TEST_PHRASE)
         enableEdgeToEdge()
         refreshPermissions()
         val core = app.commander
@@ -52,9 +60,15 @@ class MainActivity : ComponentActivity() {
             exactSettings = {
                 if (Build.VERSION.SDK_INT >= 31) openSettings(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, packageUri)
             },
-            batterySettings = { openSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) },
+            batterySettings = {
+                if (app.batteryExempt()) openSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                else openSettings(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri)
+            },
             permissionSettings = { openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri) },
             formatTime = { time.format(Date(it)) },
+            testWake = ::testWake,
+            cancelWake = { app.session?.cancelWakeTest() ?: core.cancelWakeTest() },
+            previewVoice = { app.session?.say("Так звучит мой голос с этими настройками.", false, null) },
         )
         setContent {
             val state by core.state.collectAsState()
@@ -68,6 +82,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(KitchenSession.TEST_PHRASE, pendingTest)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {
@@ -102,10 +121,27 @@ class MainActivity : ComponentActivity() {
         if (needed.isEmpty()) startSession() else permissions.launch(needed.toTypedArray())
     }
 
-    private fun startSession() {
+    private fun testWake(phrase: String) {
+        val running = app.session
+        if (running != null) {
+            running.requestWakeTest(phrase)
+            return
+        }
+        app.commander.prepareWakeTest(phrase)
+        if (device.value.microphone) startSession(phrase)
+        else {
+            pendingTest = phrase
+            permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+        }
+    }
+
+    private fun startSession(test: String? = null) {
         try {
-            startForegroundService(Intent(this, KitchenSession::class.java))
+            val intent = Intent(this, KitchenSession::class.java)
+            if (test != null) intent.putExtra(KitchenSession.TEST_PHRASE, test)
+            startForegroundService(intent)
         } catch (e: RuntimeException) {
+            app.commander.updateWakeTest(WakeTestStatus.UNAVAILABLE)
             app.commander.log("Не удалось начать сессию · ${e.message}")
         }
     }

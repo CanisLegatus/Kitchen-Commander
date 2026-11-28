@@ -10,10 +10,25 @@ enum class Theme { SYSTEM, LIGHT, DARK }
 data class Preferences(
     val personality: Personality = Personality.COMMANDER,
     val volume: Float = 0.9f,
-    val speed: Float = 1.05f,
+    val speed: Float = 0.85f,
+    val pitch: Float = 1f,
+    val wakePhrase: String = "",
     val vad: Float = 0.5f,
     val theme: Theme = Theme.SYSTEM,
-)
+) {
+    val wakeLabel get() = wakePhrase.ifBlank { Intent.DEFAULT_WAKE }
+
+    companion object {
+        val speedRange = 0.40f..1.50f
+        val pitchRange = 0.75f..1.25f
+    }
+}
+
+enum class WakeTestStatus { PREPARING, LISTENING, MATCHED, NOT_MATCHED, TIMEOUT, UNAVAILABLE }
+
+data class WakeTest(val phrase: String, val status: WakeTestStatus, val heard: String = "") {
+    val active get() = status == WakeTestStatus.PREPARING || status == WakeTestStatus.LISTENING
+}
 
 data class JournalEntry(val at: Long, val text: String)
 data class KitchenState(
@@ -23,6 +38,7 @@ data class KitchenState(
     val level: Float = 0f,
     val phrase: String = "",
     val voiceFeedback: String = "",
+    val wakeTest: WakeTest? = null,
     val timers: List<CookingTimer> = emptyList(),
     val recipe: RecipeProgress? = null,
     val journal: List<JournalEntry> = emptyList(),
@@ -47,18 +63,49 @@ class Commander(
     private val mutable = MutableStateFlow(KitchenState(now = clock.elapsed(), preferences = preferences))
     val state = mutable.asStateFlow()
     private val recipe = RecipeEngine(clock, timers::start) { report(it) }
+    private var wakeTestSince = 0L
     private var listeningUntil = 0L
     private var listeningSince = 0L
     private var confirmUntil = 0L
     private var lastReply = ""
     private var styleIndex = 0
 
-    fun preferences(value: Preferences) { mutable.value = mutable.value.copy(preferences = value) }
-    fun session(active: Boolean) {
+    fun preferences(value: Preferences) {
+        val current = state.value
+        val wakeChanged = value.wakePhrase != current.preferences.wakePhrase
+        if (wakeChanged) resetConversation()
+        mutable.value = current.copy(preferences = value, voiceFeedback = if (wakeChanged) "" else current.voiceFeedback)
+    }
+
+    fun prepareWakeTest(phrase: String) {
+        resetConversation()
+        wakeTestSince = clock.elapsed()
+        mutable.value = mutable.value.copy(wakeTest = WakeTest(phrase, WakeTestStatus.PREPARING))
+    }
+
+    fun updateWakeTest(status: WakeTestStatus) {
+        val test = state.value.wakeTest ?: return
+        if (test.active) mutable.value = mutable.value.copy(wakeTest = test.copy(status = status))
+    }
+
+    fun receivedWakeTest(text: String, speechStartedAt: Long = clock.elapsed()): Boolean {
+        val test = state.value.wakeTest ?: return false
+        if (test.status != WakeTestStatus.LISTENING || speechStartedAt < wakeTestSince) return false
+        val status = if (Intent.activation(text, test.phrase) == "") WakeTestStatus.MATCHED else WakeTestStatus.NOT_MATCHED
+        mutable.value = mutable.value.copy(wakeTest = test.copy(status = status, heard = text))
+        return true
+    }
+
+    fun cancelWakeTest() { mutable.value = mutable.value.copy(wakeTest = null) }
+    private fun resetConversation() {
         listeningUntil = 0
         listeningSince = 0
         confirmUntil = 0
         disambiguation = null
+    }
+
+    fun session(active: Boolean) {
+        resetConversation()
         mutable.value = mutable.value.copy(session = active, voice = if (active) VoiceState.INITIALIZING else VoiceState.OFFLINE, level = 0f, phrase = "", voiceFeedback = "")
     }
 
@@ -72,17 +119,18 @@ class Commander(
     }
 
     fun heard(text: String, speechStartedAt: Long = clock.elapsed()) {
-        if (!state.value.session) return
+        if (!state.value.session || state.value.wakeTest?.active == true) return
         val hasFollowup = listeningUntil > listeningSince && speechStartedAt in listeningSince until listeningUntil
+        val preferences = state.value.preferences
         val normalized = Intent.normalize(text)
         if (normalized.isEmpty()) {
             log("Речь обнаружена, распознавание вернуло пустую фразу.")
             if (hasFollowup) prompt("Не удалось разобрать команду. Повтори, пожалуйста.")
-            else feedback("Не разобрал речь. Повтори фразу со словом «Коммандер».")
+            else feedback("Не разобрал речь. Повтори фразу со словом «${preferences.wakeLabel}».")
             return
         }
 
-        val activation = Intent.activation(text)
+        val activation = Intent.activation(text, preferences.wakePhrase)
         val command = Intent.parse(activation ?: normalized)
         val recipeCommand = recipe.progress() != null && command in setOf(
             Command.Simple.NEXT, Command.Simple.REPEAT_STEP, Command.Simple.STOP_RECIPE,
@@ -91,7 +139,7 @@ class Commander(
         if (activation == null && !hasFollowup && !recipeCommand) {
             if (command != Command.Simple.UNKNOWN) {
                 mutable.value = mutable.value.copy(phrase = text)
-                feedback("Не услышал слово активации. Повтори со словом «Коммандер».")
+                feedback("Не услышал слово активации. Повтори со словом «${preferences.wakeLabel}».")
                 log("Команда не принята · слово активации не распознано.")
             }
             return
@@ -173,7 +221,7 @@ class Commander(
                     report("Все таймеры отменены.")
                 } else report("Нет команды, которую нужно подтвердить.")
             }
-            Command.Simple.HELP -> report("Скажи «Коммандер, макароны на две минуты», «Сколько осталось макаронам?» или «Готовим пельмени». Перед новой командой скажи «Коммандер».")
+            Command.Simple.HELP -> report("Скажи «${state.value.preferences.wakeLabel}, макароны на две минуты». Все примеры есть в разделе «Голосовые команды» в настройках.")
             Command.Simple.REPEAT -> report(lastReply.ifBlank { "Пока нечего повторять." })
             Command.Simple.STOP -> {
                 output.say("Кухонная сессия завершена.") { if (state.value.session) output.stopSession() }
@@ -196,7 +244,9 @@ class Commander(
     private fun control(command: Command.Timer) {
         val active = timers.active()
         val target = Intent.nameKey(command.name)
-        val matches = active.filter { Intent.nameKey(it.name) == target }
+        val exact = active.filter { Intent.nameKey(it.name) == target }
+        val matches = if (exact.isNotEmpty() || command.action in setOf(Command.Action.CANCEL, Command.Action.SET)) exact
+        else active.filter { Intent.closeName(Intent.nameKey(it.name), target) }
         val action = command.action
         val timer = when (matches.size) {
             0 -> { report("Таймер «${command.name}» не найден."); return }
