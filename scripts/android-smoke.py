@@ -19,22 +19,22 @@ def window():
     adb("shell", "uiautomator", "dump", "/sdcard/kc-window.xml")
     return ET.fromstring(adb("shell", "cat", "/sdcard/kc-window.xml"))
 
-def until(get, timeout=50):
+def until(get, timeout=50, description="Android condition"):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         try:
             result = get()
-            if result:
+            if result is not None and result is not False:
                 return result
         except (subprocess.SubprocessError, ET.ParseError):
             pass
         time.sleep(1)
-    raise RuntimeError(f"Condition failed: {get}")
+    raise RuntimeError(f"Timed out waiting for {description}")
 
 def text(value, timeout=40):
     def locate():
         return next((node for node in window().iter("node") if node.get("text") == value), None)
-    return until(locate, timeout)
+    return until(locate, timeout, repr(value))
 
 def tap(value):
     a, b, c, d = map(int, re.findall(r"\d+", text(value).attrib["bounds"]))
@@ -66,8 +66,9 @@ try:
     adb("shell", "pm", "grant", package, "android.permission.POST_NOTIFICATIONS")
     adb("shell", "wm", "dismiss-keyguard")
     adb("logcat", "-c")
-    adb("shell", "am", "start", "-W", "-n", activity)
+    print(adb("shell", "am", "start", "-W", "-n", activity))
     text("Kitchen Commander")
+    capture("kitchen-start.png")
     create("Pasta", "Секунды", 90)
     create("Dumplings", "Минуты", 10)
     tap("Начать сессию")
@@ -75,6 +76,7 @@ try:
     text("Слушаю слово активации", timeout=75)
     assert "first response played=true" in adb("logcat", "-d", "-s", "KitchenCommander:I")
     capture("kitchen-screen.png")
+    (output / "memory.txt").write_text(adb("shell", "dumpsys", "meminfo", package))
     adb("shell", "input", "keyevent", "KEYCODE_HOME")
     adb("shell", "input", "keyevent", "KEYCODE_SLEEP")
     try:
@@ -92,5 +94,12 @@ try:
     adb("shell", "am", "start", "-W", "-n", activity)
     text("Dumplings")
     print("PASS: app, permissions, foreground microphone service, screen-off timer, and restored timer")
+except Exception:
+    try:
+        capture("failure.png")
+        (output / "failure-window.xml").write_bytes(ET.tostring(window(), encoding="utf-8"))
+    except (ET.ParseError, OSError, subprocess.SubprocessError):
+        pass
+    raise
 finally:
     (output / "logcat.txt").write_text(adb("logcat", "-d", timeout=30))
