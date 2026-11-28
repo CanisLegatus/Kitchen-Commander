@@ -37,18 +37,29 @@ def until(get, timeout=50, description="Android condition"):
         time.sleep(1)
     raise RuntimeError(f"Timed out waiting for {description}")
 
+def tap_node(node):
+    a, b, c, d = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+    adb("shell", "input", "tap", str((a + c) // 2), str((b + d) // 2))
+
 def text(value, timeout=40, prefix=False):
     def locate():
-        for node in window().iter("node"):
+        nodes = list(window().iter("node"))
+        if any(node.get("text") == "Quickstep isn't responding" for node in nodes):
+            dismiss = next((node for node in nodes if node.get("package") == "android"
+                            and node.get("text") == "Close app"), None)
+            if dismiss is not None:
+                tap_node(dismiss)
+            return None
+        for node in nodes:
             label = node.get("text") or ""
-            if label.startswith(value) if prefix else label == value:
+            matches = label.startswith(value) if prefix else label == value
+            if matches and node.get("package") == package:
                 return node
         return None
     return until(locate, timeout, repr(value))
 
 def tap(value):
-    a, b, c, d = map(int, re.findall(r"\d+", text(value).attrib["bounds"]))
-    adb("shell", "input", "tap", str((a + c) // 2), str((b + d) // 2))
+    tap_node(text(value))
 
 def type_text(value):
     adb("shell", "input", "text", value)
