@@ -94,7 +94,8 @@ jobs:
           KC_VOICE_PYTHON="$(command -v python)" ./gradlew :shared:jvmTest
       - name: Configure a synthetic microphone for the emulator
         run: |
-          sudo apt-get install -y pulseaudio pulseaudio-utils
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name=kc_fixtures
           pactl load-module module-null-sink sink_name=kc_speakers
