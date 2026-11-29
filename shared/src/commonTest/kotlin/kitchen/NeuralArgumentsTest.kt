@@ -34,6 +34,15 @@ class NeuralArgumentsTest {
     }
 
     @Test
+    fun keepsExplicitCancellationTargetsEvenWhenNoTimerMatches() {
+        val oneTimer = context.copy(timers = listOf(rice))
+        assertEquals(Command.Timer(Command.Action.CANCEL, "бурый рис"),
+            NeuralArguments.resolve(IntentKind.CANCEL, "Отмени таймер бурый рис", oneTimer).command)
+        assertEquals(Command.Timer(Command.Action.CANCEL, "отмени его"),
+            NeuralArguments.resolve(IntentKind.CANCEL, "Отмени его", oneTimer).command)
+    }
+
+    @Test
     fun distinguishesRecipeWaitFromConfirmation() {
         val cooking = context.copy(recipeWaiting = true, activeRecipe = true, addressed = false)
         assertEquals(Command.Simple.NEXT, NeuralArguments.resolve(IntentKind.NEXT, "Всё, управился", cooking).command)

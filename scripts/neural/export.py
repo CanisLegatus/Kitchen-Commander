@@ -271,7 +271,9 @@ def main(args):
         for label, phrase, vector in zip(labels[dev_end:], phrases[dev_end:], int_vectors[dev_end:]):
             table.write(f"{label}\t{phrase}\t" + ",".join(format(value, ".9g") for value in vector) + "\n")
     scenarios = ["макароны на две минуты", "накинь пельмешкам пару минут", "добавь им минутку",
-                 "все управился", "не готово"]
+                 "все управился", "не готово", "отмени таймер", "отмени таймер на рис",
+                 "отмени таймер для риса", "отмени рис", "отмени таймер пельмени", "отмени все таймеры",
+                 "подтверждаю"]
     scenario_vectors, _ = embed(quantized, tokenizer, scenarios)
     with (output / "scenarios.tsv").open("w") as table:
         for phrase, vector in zip(scenarios, scenario_vectors):

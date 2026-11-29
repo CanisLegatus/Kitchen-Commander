@@ -215,6 +215,59 @@ class KitchenTest {
     }
 
     @Test
+    fun cancelsNamedTimersAndKeepsListeningForAValidClarification() {
+        val clock = Clock()
+        val store = Store()
+        val engine = TimerEngine(clock, store)
+        val output = Output()
+        val commander = Commander(clock, engine, emptyList(), output, Preferences(intentMode = IntentMode.CLASSIC))
+        commander.session(true)
+        val rice = engine.start("рис", 120)
+        val pasta = engine.start("макароны", 300)
+        commander.heard("Коммандер, отмени таймер на рис")
+        assertEquals(listOf(pasta), store.load())
+        assertEquals(pasta.deadlineMs, output.scheduled)
+        assertTrue(rice.id !in commander.state.value.timers.map { it.id })
+
+        val dumplings = engine.start("пельмени", 180)
+        commander.heard("Коммандер, отмени таймер для борща")
+        assertTrue(output.replies.last().contains("не найден"))
+        commander.heard("не макароны")
+        commander.heard("таймер для супа")
+        assertEquals(listOf(pasta, dumplings), store.load())
+        assertTrue(commander.state.value.lastCommand!!.clarification)
+        commander.heard("Коммандер")
+        commander.heard("Коммандер, да, таймер для пельменей")
+        assertEquals(listOf(pasta), store.load())
+        assertTrue(commander.state.value.lastCommand!!.outcome.startsWith("Выполнено"))
+
+        commander.heard("Коммандер, отмени таймер")
+        assertTrue(store.load().isEmpty())
+        assertNull(output.scheduled)
+    }
+
+    @Test
+    fun cancellationDoesNotSelectMatchingSuffixOrReplaceExpiredTimer() {
+        val clock = Clock()
+        val engine = TimerEngine(clock, Store())
+        val output = Output()
+        val commander = Commander(clock, engine, emptyList(), output, Preferences())
+        commander.session(true)
+        val rice = engine.start("рис", 120)
+        engine.start("бурый рис", 1)
+        commander.heard("Коммандер, отмени таймер")
+        clock.advance(1200)
+        commander.heard("номер два")
+        assertEquals(listOf(rice), engine.active())
+        assertTrue(output.replies.last().contains("уже завершён"))
+        commander.heard("Коммандер, отмени таймер бурый рис")
+        assertEquals(listOf(rice), engine.active())
+        clock.advance(12_001)
+        commander.heard("рис")
+        assertEquals(listOf(rice), engine.active())
+    }
+
+    @Test
     fun aPausingSpeakerKeepsTheCommandWindowAndCanSeeMissedSpeech() {
         val clock = Clock()
         val engine = TimerEngine(clock, Store())
@@ -330,6 +383,7 @@ class KitchenTest {
         val completed = mutableListOf<String>()
         var stopped = false
         var wakeAcknowledgements = 0
+        var scheduled: Long? = null
         override fun acknowledgeWake() { wakeAcknowledgements++ }
         override fun say(text: String, urgent: Boolean, finished: (() -> Unit)?) {
             replies.add(text)
@@ -337,7 +391,7 @@ class KitchenTest {
             finished?.invoke()
         }
         override fun timerFinished(timer: CookingTimer) { completed.add(timer.name) }
-        override fun timerScheduleChanged(next: Long?) = Unit
+        override fun timerScheduleChanged(next: Long?) { scheduled = next }
         override fun stopSession() { stopped = true }
     }
 }

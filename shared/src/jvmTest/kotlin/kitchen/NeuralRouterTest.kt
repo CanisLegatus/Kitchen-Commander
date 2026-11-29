@@ -97,6 +97,32 @@ class NeuralRouterTest {
         assertEquals(step, waiting.state.value.recipe!!.step)
         waiting.heardWithNeural("Всё, управился", 10, scenarioEngine)
         assertTrue(waiting.state.value.recipe!!.step > step)
+        for (mode in IntentMode.entries) {
+            val cancellation = commander(mode)
+            cancellation.dispatch(Command.Start("рис", 120))
+            cancellation.dispatch(Command.Start("пельмени", 180))
+            cancellation.heardWithNeural("Коммандер, отмени таймер на рис", 10, scenarioEngine)
+            assertEquals(listOf("пельмени"), cancellation.state.value.timers.map { it.name }, mode.label)
+            cancellation.dispatch(Command.Start("рис", 180))
+            cancellation.heardWithNeural("Коммандер, отмени таймер", 10, scenarioEngine)
+            assertTrue(cancellation.state.value.lastCommand!!.outcome.startsWith("Уточнение"), mode.label)
+            // A clarification follows the pending action. It has no embedding in scenarioEngine.
+            cancellation.heardWithNeural("таймер для риса", 11, scenarioEngine)
+            assertEquals(listOf("пельмени"), cancellation.state.value.timers.map { it.name }, mode.label)
+            assertEquals(if (mode == IntentMode.BERT_ONLY) 2 else 0, cancellation.state.value.neuralCalls)
+
+            cancellation.heardWithNeural("Коммандер, отмени все таймеры", 15, scenarioEngine)
+            assertEquals(listOf("пельмени"), cancellation.state.value.timers.map { it.name }, mode.label)
+            cancellation.heardWithNeural("подтверждаю", 16, scenarioEngine)
+            assertTrue(cancellation.state.value.timers.isEmpty(), mode.label)
+        }
+        val directCancellation = commander(IntentMode.BERT_ONLY)
+        for (phrase in listOf("отмени таймер для риса", "отмени рис", "отмени таймер пельмени")) {
+            val name = if (phrase.endsWith("пельмени")) "пельмени" else "рис"
+            directCancellation.dispatch(Command.Start(name, 120))
+            directCancellation.heardWithNeural("Коммандер, $phrase", 10, scenarioEngine)
+            assertTrue(directCancellation.state.value.timers.isEmpty(), phrase)
+        }
         val samples = modelDir.resolve("held-out.tsv").readLines().map { row ->
             val (label, phrase, values) = row.split('\t')
             Sample(IntentKind.valueOf(label), phrase, values.split(',').map(String::toFloat).toFloatArray())

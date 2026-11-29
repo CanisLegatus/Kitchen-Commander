@@ -179,7 +179,7 @@ object Intent {
     private val fillers = setOf("пожалуйста", "э", "ээ", "эм", "эмм", "ну", "слушай", "ага", "окей")
     private val courtesy = Regex("(?:^| )(?:если можно|будь добр|будь добра|будь любезен|будь любезна|спасибо)(?= |$)")
     private val indirectSpeech = Regex("(?:^| )(?:не|нет|нельзя|якобы|цитата|сказал[аи]?|говорил[аи]?|попросил[аи]?|скажи)(?= |$)")
-    private fun hasIndirectSpeech(phrase: String) = indirectSpeech.containsMatchIn(phrase)
+    internal fun hasIndirectSpeech(phrase: String) = indirectSpeech.containsMatchIn(phrase)
 
     internal fun clean(text: String) = normalize(text).replace(courtesy, " ").split(' ')
         .filter { it.isNotEmpty() && it !in fillers }.distinctAdjacent().joinToString(" ")
@@ -239,8 +239,14 @@ object Intent {
         val starter = starts.firstOrNull { phrase.startsWith("$it ") }
         for ((prefix, action) in actions) {
             if (starter != null && starter.length >= prefix.length) break
+            if (action == Command.Action.CANCEL && phrase == prefix && prefix.endsWith(" таймер")) {
+                return Command.Timer(action, "")
+            }
             if (!phrase.startsWith("$prefix ")) continue
-            val tail = phrase.removePrefix("$prefix ").removePrefix("таймер ")
+            val argument = phrase.removePrefix("$prefix ")
+            val tail = if (action == Command.Action.CANCEL) {
+                if (argument == "таймер") "" else timerReplyName(argument)
+            } else argument.removePrefix("таймер ")
             if (action == Command.Action.ADD || action == Command.Action.SUBTRACT || action == Command.Action.SET) {
                 val parts = tail.split(' ')
                 val time = duration(parts) ?: return Command.Simple.UNKNOWN
@@ -290,6 +296,18 @@ object Intent {
             else -> name
         }
         return Command.Start(corrected.ifBlank { "Таймер" }, time.seconds)
+    }
+
+    internal fun timerReplyName(text: String): String =
+        clean(text).removePrefix("да ").removePrefix("это ").removePrefix("таймер ")
+            .removePrefix("под названием ").removePrefix("для ").removePrefix("на ")
+
+    internal fun matchingTimers(name: String, timers: List<CookingTimer>): List<CookingTimer> {
+        val key = nameKey(name)
+        if (key.isEmpty()) return emptyList()
+        val exact = timers.filter { nameKey(it.name) == key }
+        if (exact.isNotEmpty()) return exact
+        return if (key == "яйц") timers.filter { nameKey(it.name) == "вареные яйц" } else emptyList()
     }
 
     fun nameKey(name: String): String = normalize(name).split(' ').joinToString(" ") { word ->

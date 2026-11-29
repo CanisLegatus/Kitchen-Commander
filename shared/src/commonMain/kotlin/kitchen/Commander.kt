@@ -88,6 +88,7 @@ class Commander(
     private var wakeTestSince = 0L
     private var listeningUntil = 0L
     private var listeningSince = 0L
+    private var listeningRevision = 0
     private var confirmUntil = 0L
     private var lastReply = ""
     private var styleIndex = 0
@@ -129,8 +130,7 @@ class Commander(
 
     fun cancelWakeTest() { mutable.value = mutable.value.copy(wakeTest = null) }
     private fun resetConversation() {
-        listeningUntil = 0
-        listeningSince = 0
+        closeCommandWindow()
         confirmUntil = 0
         disambiguation = null
         neuralQuestion = null
@@ -182,15 +182,36 @@ class Commander(
         val addressed = activation != null || hasFollowup
         val context = context(addressed)
         val trace = CommandTrace(text, phrase, mode)
+        if (hasFollowup && (disambiguation != null || neuralQuestion != null)) {
+            val explicitActivation = Intent.activation(text, preferences.wakeLabel)
+            val reply = explicitActivation ?: normalized
+            if (followup(trace.copy(normalized = reply), context) || (reply != phrase && followup(trace, context))) return null
+            val newCommand = Intent.explicitCommand(phrase) || explicitActivation?.isNotEmpty() == true
+            if (!newCommand && activation != "") {
+                if (phrase in setOf("нет", "не надо", "не нужно")) {
+                    disambiguation = null
+                    neuralQuestion = null
+                    closeCommandWindow()
+                    record(trace.copy(outcome = "Уточнение отменено", clarification = true))
+                } else {
+                    val hint = if (disambiguation != null) "Назови имя или номер одного из предложенных таймеров."
+                        else "Повтори уточнение или скажи новую команду со словом активации."
+                    feedback(hint)
+                    record(trace.copy(outcome = hint, clarification = true))
+                }
+                return null
+            }
+        }
         if (activation == "") {
             mutable.value = mutable.value.copy(phrase = text, voiceFeedback = "")
-            disambiguation = null
-            neuralQuestion = null
+            if (!hasFollowup) {
+                disambiguation = null
+                neuralQuestion = null
+            }
             openCommandWindow(speechStartedAt)
             output.acknowledgeWake()
             return null
         }
-        if (activation == null && hasFollowup && (followup(text) || clarifyNeural(trace, context))) return null
         if (addressed) neuralQuestion = null
         val classic = if (mode == IntentMode.BERT_ONLY) null else IntentRouter.classic(phrase, context)
         val recipeCommand = when (classic) {
@@ -209,7 +230,7 @@ class Commander(
         if (addressed || recipeCommand) {
             mutable.value = mutable.value.copy(phrase = text, voiceFeedback = "")
             disambiguation = null
-            listeningUntil = 0
+            closeCommandWindow()
         }
         return Speech(trace.copy(classic = classic), context, sessionVersion)
     }
@@ -302,7 +323,8 @@ class Commander(
             return true
         }
         neuralQuestion = null
-        listeningUntil = 0
+        closeCommandWindow()
+        mutable.value = mutable.value.copy(phrase = trace.raw, voiceFeedback = "")
         record(trace.copy(outcome = execute(result.command), clarification = true))
         return true
     }
@@ -356,8 +378,14 @@ class Commander(
     }
 
     private fun openCommandWindow(startedAt: Long = clock.elapsed()) {
+        listeningRevision++
         listeningSince = startedAt
         listeningUntil = clock.elapsed() + 12000
+    }
+
+    private fun closeCommandWindow() {
+        listeningRevision++
+        listeningUntil = 0
     }
 
     fun startRecipe(value: Recipe) {
@@ -449,45 +477,76 @@ class Commander(
 
     private fun control(command: Command.Timer) {
         val active = timers.active()
-        val target = Intent.nameKey(command.name)
-        val exact = active.filter { Intent.nameKey(it.name) == target }
-        val matches = if (exact.isNotEmpty() || command.action in setOf(Command.Action.CANCEL, Command.Action.SET)) exact
-        else active.filter { Intent.closeName(Intent.nameKey(it.name), target) }
         val action = command.action
-        val timer = when (matches.size) {
-            0 -> {
-                dispatchOutcome = "Отклонено"
-                report("Таймер «${command.name}» не найден.")
-                return
-            }
-            1 -> matches.single()
-            else -> {
-                dispatchOutcome = "Уточнение"
-                prompt("Несколько таймеров с таким названием. Назови номер: " +
-                    matches.mapIndexed { index, item -> "${index + 1}, ${item.name}, ${spokenTime(item.remaining(clock.elapsed()))}" }
-                        .joinToString(", ") + ".")
-                disambiguation = command to matches.map(CookingTimer::id)
-                return
-            }
+        val exact = if (action == Command.Action.CANCEL && command.name.isBlank()) active
+            else Intent.matchingTimers(command.name, active)
+        val matches = if (exact.isNotEmpty() || action in setOf(Command.Action.CANCEL, Command.Action.SET)) exact
+            else active.filter { Intent.closeName(Intent.nameKey(it.name), Intent.nameKey(command.name)) }
+        if (matches.size == 1) {
+            apply(matches.single(), action, command.seconds)
+            return
         }
-        apply(timer, action, command.seconds)
+        if (matches.isEmpty() && (active.isEmpty() || action != Command.Action.CANCEL)) {
+            dispatchOutcome = "Отклонено"
+            report(if (action == Command.Action.CANCEL && active.isEmpty()) "Активных таймеров нет."
+                else "Таймер «${command.name}» не найден.")
+            return
+        }
+        val candidates = matches.ifEmpty { active }
+        disambiguation = TimerQuestion(command, candidates.map(CookingTimer::id))
+        dispatchOutcome = "Уточнение"
+        val question = when {
+            matches.isEmpty() -> "Таймер «${command.name}» не найден. Назови имя или номер"
+            candidates.map { Intent.nameKey(it.name) }.distinct().size == 1 -> "Несколько таймеров с таким названием. Назови номер"
+            else -> "Какой таймер? Назови имя или номер"
+        }
+        prompt("$question: " + candidates.mapIndexed { index, item ->
+            "${index + 1}, ${item.name}, ${spokenTime(item.remaining(clock.elapsed()))}"
+        }.joinToString(", ") + ".")
     }
 
-    private var disambiguation: Pair<Command.Timer, List<Long>>? = null
+    private data class TimerQuestion(val command: Command.Timer, val ids: List<Long>)
+    private var disambiguation: TimerQuestion? = null
 
-    private fun followup(text: String): Boolean {
-        val pending = disambiguation ?: return false
-        val normalized = Intent.normalize(text).removePrefix("номер ")
-        val number = normalized.toIntOrNull() ?: pending.second.indices
-            .firstOrNull { russianNumber(it + 1L) == normalized }?.plus(1) ?: return false
-        val selected = pending.second.getOrNull(number - 1) ?: return false
-        val timer = timers.active().firstOrNull { it.id == selected } ?: return false
-        mutable.value = mutable.value.copy(phrase = text)
-        disambiguation = null
-        log("Выбран таймер · ${timer.name}")
-        listeningUntil = 0
-        apply(timer, pending.first.action, pending.first.seconds)
+    private fun followup(trace: CommandTrace, context: IntentContext): Boolean {
+        val pending = disambiguation ?: return clarifyNeural(trace, context)
+        val phrase = Intent.clean(trace.normalized)
+        if (Intent.hasIndirectSpeech(phrase)) return false
+        val number = phrase.removePrefix("таймер ").removeSuffix(" таймер")
+            .removePrefix("номер ").removePrefix("под номером ").let { value ->
+            value.toIntOrNull() ?: pending.ids.indices.firstOrNull { russianNumber(it + 1L) == value }?.plus(1)
+                ?: (listOf("первый", "второй", "третий").indexOf(value) + 1).takeIf { it > 0 }
+        }
+        val candidates = context.timers.filter { it.id in pending.ids }
+        val selected = if (number != null) pending.ids.getOrNull(number - 1) else {
+            val names = Intent.matchingTimers(phrase, candidates).ifEmpty {
+                Intent.matchingTimers(Intent.timerReplyName(phrase), candidates)
+            }
+            if (names.size > 1) {
+                feedback("У нескольких таймеров такое имя. Назови номер.")
+                record(trace.copy(outcome = state.value.voiceFeedback, clarification = true))
+                return true
+            }
+            names.singleOrNull()?.id
+        } ?: return false
+
         tick()
+        disambiguation = null
+        closeCommandWindow()
+        mutable.value = mutable.value.copy(phrase = trace.raw, voiceFeedback = "")
+        val timer = timers.active().firstOrNull { it.id == selected }
+        val outcome = if (timer == null) {
+            val message = "Выбранный таймер уже завершён или отменён."
+            report(message)
+            "Отклонено · $message"
+        } else {
+            apply(timer, pending.command.action, pending.command.seconds)
+            lastIntent = IntentKind.of(pending.command)
+            val result = "Выполнено · $dispatchText"
+            tick()
+            result
+        }
+        record(trace.copy(outcome = outcome, clarification = true))
         return true
     }
 
@@ -532,11 +591,15 @@ class Commander(
     }
 
     private fun prompt(text: String) {
-        openCommandWindow()
+        val startedAt = clock.elapsed()
+        openCommandWindow(startedAt)
+        val revision = listeningRevision
         lastReply = text
         dispatchText = text
         log(text)
-        output.say(text) { if (state.value.session) openCommandWindow() }
+        output.say(text) {
+            if (state.value.session && listeningRevision == revision) openCommandWindow(startedAt)
+        }
     }
 
     private fun styled(classic: String, first: String, second: String): String =

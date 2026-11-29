@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+
+- Recognize timer names in cancellation commands such as «Отмени таймер для риса».
+- Keep the cancellation pending while the user clarifies the timer by name or number.
+- Improve recognition of common cancellation phrases in BERT Only.
+
 ## 0.2.1
 
 - Add RuBERT-tiny-turbo INT8 for local Russian intent recognition with Hybrid, Classic and experimental BERT Only modes.

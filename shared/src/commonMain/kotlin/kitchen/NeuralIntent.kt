@@ -188,8 +188,9 @@ object NeuralArguments {
                 time?.let { Clarified(seconds = it.seconds) }
             }
             ArgumentSlot.TIMER -> {
-                val name = exactName(phrase, context.timers.map { it.name })
-                name?.let { Clarified(name = it) }
+                val name = Intent.matchingTimers(phrase, context.timers).firstOrNull()
+                    ?: Intent.matchingTimers(Intent.timerReplyName(phrase), context.timers).firstOrNull()
+                name?.let { Clarified(name = it.name) }
             }
             ArgumentSlot.RECIPE -> {
                 val name = exactName(phrase, context.recipes.map { it.name })
@@ -227,6 +228,9 @@ object NeuralArguments {
         val duration = clarified?.seconds ?: time?.seconds
         val arguments = if (time == null) phrase else (words.take(time.first) + words.drop(time.end)).joinToString(" ")
         val action = kind.timerAction
+        if (action == Command.Action.CANCEL) {
+            return accepted(Command.Timer(action, clarified?.name ?: cancellationTarget(phrase, context)))
+        }
         if (action != null) {
             if (action in setOf(Command.Action.ADD, Command.Action.SUBTRACT, Command.Action.SET) && duration == null) {
                 return question(ArgumentSlot.DURATION,
@@ -242,7 +246,7 @@ object NeuralArguments {
                 explicit != null -> explicit
                 reference.containsMatchIn(arguments) -> last?.name ?: context.timers.singleOrNull()?.name
                 missingName != null && missingName !in generic -> null
-                action in setOf(Command.Action.CANCEL, Command.Action.RESET, Command.Action.SET) &&
+                action in setOf(Command.Action.RESET, Command.Action.SET) &&
                     !arguments.split(' ').any { it in generic } -> null
                 else -> context.timers.singleOrNull()?.name
             }
@@ -298,6 +302,22 @@ object NeuralArguments {
             IntentKind.UNKNOWN -> Interpretation(reason = "Неизвестная команда")
             else -> accepted(Command.Simple.valueOf(kind.name))
         }
+    }
+
+    private val cancelTargetAfterNoun = Regex("(?:^| )(?:таймер|отсчет|счетчик)(?: (?:на|для|под названием))? (.+)$")
+    private val cancelTargetBeforeNoun = Regex("^(.+?) (?:таймер|отсчет|счетчик)(?: |$)")
+    private val cancelLead = Regex("^(?:можешь |можно |давай )?(?:отмени|отменить|отменяй|удали|убери|выключи|отключи|останови|сними|аннулируй|закрой) ")
+    private fun cancellationTarget(phrase: String, context: IntentContext): String {
+        val beforeNoun = cancelTargetBeforeNoun.find(phrase)?.groupValues?.get(1)
+        if (beforeNoun != null && Intent.matchingTimers(beforeNoun, context.timers).isNotEmpty()) return beforeNoun
+        val afterVerb = cancelLead.find(phrase)?.let { phrase.removeRange(it.range) }
+        if (afterVerb in setOf("таймер", "отсчет", "счетчик")) return ""
+        val target = cancelTargetAfterNoun.find(phrase)?.groupValues?.get(1) ?: afterVerb
+        if (target != null && Intent.matchingTimers(target, context.timers).isNotEmpty()) return target
+        val name = target?.let(Intent::timerReplyName)?.removeSuffix(" совсем")?.removeSuffix(" окончательно")
+        if (name != null && !reference.matches(name) && name !in listOf("этот таймер", "этот отсчет", "этот счетчик")) return name
+        if (reference.containsMatchIn(phrase)) return context.timers.firstOrNull { it.id == context.lastTimerId }?.name ?: phrase
+        return beforeNoun ?: phrase
     }
 
     private fun matchingNames(phrase: String, names: List<String>): List<String> {
@@ -365,7 +385,7 @@ object IntentRouter {
 
     private fun fallbackForCommand(phrase: String, command: Command, context: IntentContext): String? = when (command) {
         Command.Simple.UNKNOWN -> "Классический движок не определил намерение"
-        is Command.Timer -> {
+        is Command.Timer -> if (command.action == Command.Action.CANCEL) null else {
             val matches = context.timers.count { Intent.nameKey(it.name) == Intent.nameKey(command.name) }
             when {
                 matches > 1 -> "Название подходит нескольким таймерам"
