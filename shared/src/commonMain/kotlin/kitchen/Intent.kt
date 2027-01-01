@@ -236,7 +236,9 @@ object Intent {
         if (awaitingRecipe) {
             val reply = phrase.removePrefix("да ").removePrefix("уже ").removeSuffix(" уже")
             if (reply in recipeReplies || simplePhrases[reply] == Command.Simple.NEXT ||
-                reply in setOf("все готово", "я готов", "я готова", "сделано", "готов", "готовы", "все сделано", "можно продолжать") ||
+                reply in setOf("все готово", "я готов", "я готова", "сделано", "готов", "готовы", "все сделано", "можно продолжать",
+                    "управился", "управилась", "все управился", "все управилась", "справился", "справилась", "все справился", "все справилась",
+                    "я закончил", "я закончила", "сделал", "сделала", "можем продолжать") ||
                 (reply.length in 5..7 && ' ' !in reply && consonants(reply) == "гтв" && closeName(reply, "готово"))
             ) return Command.Simple.NEXT
         }

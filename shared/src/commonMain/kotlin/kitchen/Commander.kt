@@ -320,11 +320,11 @@ class Commander(
         val resolved = neural?.result
         val command = if (neural == null) trace.classic?.takeUnless { it == Command.Simple.UNKNOWN }
             else resolved?.command
-        val allowed = speech.context.addressed || when (command) {
+        val allowed = speech.context.addressed || (IntentRouter.classic(trace.normalized, speech.context) == command && when (command) {
             Command.Simple.NEXT, Command.Simple.WAIT -> speech.context.recipeWaiting
             Command.Simple.REPEAT_STEP, Command.Simple.STOP_RECIPE -> speech.context.activeRecipe
             else -> false
-        }
+        })
         val outcome = when {
             command == Command.Simple.CONFIRM && IntentRouter.classic(trace.normalized, speech.context) != Command.Simple.CONFIRM -> "Отклонено · требуется явное подтверждение"
             command != null && !allowed -> "Отклонено · требуется слово активации"

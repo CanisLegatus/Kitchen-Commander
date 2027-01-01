@@ -240,12 +240,19 @@ object NeuralArguments {
             return if (kind == IntentKind.WAIT && context.recipeWaiting) accepted(Command.Simple.WAIT)
             else Interpretation(reason = "Отрицание или косвенная речь")
         }
-        if (!context.addressed && kind !in setOf(IntentKind.NEXT, IntentKind.WAIT)) {
-            return Interpretation(reason = "Слово активации не распознано")
-        }
         // A strong model guess cannot reverse an unambiguous syntactic action.
         // Classic may deliberately reject unsupported syntax; UNKNOWN is not a contrary intent.
         val deterministic = Intent.parse(phrase, context.recipeReplies, context.recipeWaiting)
+        if (!context.addressed) {
+            val explicitRecipeReply = when (kind) {
+                IntentKind.NEXT -> context.recipeWaiting && deterministic == Command.Simple.NEXT
+                IntentKind.WAIT -> context.recipeWaiting && deterministic == Command.Simple.WAIT
+                IntentKind.REPEAT_STEP -> context.activeRecipe && deterministic == Command.Simple.REPEAT_STEP
+                IntentKind.STOP_RECIPE -> context.activeRecipe && deterministic == Command.Simple.STOP_RECIPE
+                else -> false
+            }
+            if (!explicitRecipeReply) return Interpretation(reason = "Слово активации не распознано")
+        }
         val confidentSyntax = deterministic != Command.Simple.UNKNOWN &&
             (deterministic !is Command.Start || IntentRouter.fallback(phrase, deterministic, context) == null)
         if (confidentSyntax && IntentKind.of(deterministic) != kind &&

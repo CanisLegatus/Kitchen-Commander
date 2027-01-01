@@ -55,4 +55,17 @@ class IntentSafetyRegressionTest {
         assertEquals(Command.Simple.STOP, NeuralArguments.resolve(IntentKind.STOP, "заверши голосовую сессию", context).command)
         assertNull(NeuralArguments.resolve(IntentKind.NEXT, "что на обед", context.copy(recipeWaiting = true)).command)
     }
+
+    @Test fun contextualNaturalRecipeRepliesAreAllowedButCannotStopListening() {
+        val waiting = context.copy(recipeWaiting = true, activeRecipe = true, addressed = false)
+        for (phrase in listOf("Всё, управился", "всё, управилась", "я закончила", "справилась")) {
+            assertEquals(Command.Simple.NEXT, IntentRouter.classic(phrase, waiting), phrase)
+            assertEquals(Command.Simple.NEXT, NeuralArguments.resolve(IntentKind.NEXT, phrase, waiting).command, phrase)
+            assertNull(NeuralArguments.resolve(IntentKind.STOP, phrase, waiting).command)
+        }
+        assertEquals(Command.Simple.REPEAT_STEP, NeuralArguments.resolve(IntentKind.REPEAT_STEP, "повтори шаг", waiting).command)
+        assertNull(NeuralArguments.resolve(IntentKind.REPEAT_STEP, "готово", waiting).command)
+        assertNull(NeuralArguments.resolve(IntentKind.NEXT, "не готово", waiting).command)
+    }
+
 }
