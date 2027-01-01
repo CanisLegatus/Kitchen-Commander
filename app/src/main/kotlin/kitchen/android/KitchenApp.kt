@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
@@ -31,6 +32,8 @@ import kitchen.KitchenOutput
 import kitchen.Personality
 import kitchen.Preferences
 import kitchen.Recipe
+import kitchen.RecipeSnapshot
+import kitchen.RecipeStore
 import kitchen.SpeechVoice
 import kitchen.Theme
 import kitchen.TimerEngine
@@ -48,14 +51,33 @@ class KitchenApp : Application(), KitchenOutput {
         override fun elapsed() = SystemClock.elapsedRealtime()
         override fun wall() = System.currentTimeMillis()
         override val boot by lazy {
-            val count = Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, -1)
-            if (count >= 0) count.toString() else "unknown"
+            val count = runCatching { Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, -1) }.getOrDefault(-1)
+            if (count >= 0) count.toString() else {
+                // Some OEMs do not expose BOOT_COUNT. A persistent local epoch plus
+                // both clocks detects a restart even when uptime has caught up.
+                // A manual wall-clock jump can conservatively produce a new epoch.
+                val elapsed = elapsed()
+                val wallOrigin = wall() - elapsed
+                val previous = settings.getString("fallback_boot_token", null)
+                val same = previous != null && elapsed >= settings.getLong("fallback_boot_elapsed", Long.MAX_VALUE) &&
+                    kotlin.math.abs(wallOrigin - settings.getLong("fallback_boot_origin", 0L)) <= 120_000L
+                val token = if (same) requireNotNull(previous) else "local-${java.util.UUID.randomUUID()}"
+                if (!settings.edit().putString("fallback_boot_token", token).putLong("fallback_boot_elapsed", elapsed)
+                    .putLong("fallback_boot_origin", wallOrigin).commit()) Log.w("KitchenCommander", "Cannot persist boot epoch")
+                token
+            }
         }
     }
     private val database by lazy { KitchenDb(AndroidSqliteDriver(KitchenDb.Schema, this, "kitchen.db")) }
     val commander by lazy {
         val store = object : TimerStore {
-            override fun load() = database.timersQueries.allTimers().executeAsList().map { Json.decodeFromString<CookingTimer>(it) }
+            override fun load() = database.timersQueries.allTimers().executeAsList().mapNotNull { row ->
+                // Keep an unreadable row untouched on disk rather than resetting all timers.
+                runCatching { Json { ignoreUnknownKeys = true }.decodeFromString<CookingTimer>(row) }
+                    .onFailure { Log.w("KitchenCommander", "A stored timer cannot be read; retained for recovery (" + it.javaClass.simpleName + ")") }
+                    .getOrNull()
+            }
+            override fun maxStoredId() = database.timersQueries.maxTimerId().executeAsOne()
             override fun save(timer: CookingTimer) {
                 database.timersQueries.saveTimer(timer.id, Json.encodeToString(timer))
             }
@@ -66,11 +88,33 @@ class KitchenApp : Application(), KitchenOutput {
         val recipes = assets.list("recipes").orEmpty().sorted().map { name ->
             assets.open("recipes/$name").bufferedReader().use { Json.decodeFromString<Recipe>(it.readText()) }
         }
-        Commander(clock, TimerEngine(clock, store), recipes, this, readPreferences())
+        val recipeStore = object : RecipeStore {
+            override fun load(): RecipeSnapshot? = settings.getString("recipe_snapshot", null)?.let { row ->
+                runCatching { Json { ignoreUnknownKeys = true }.decodeFromString<RecipeSnapshot>(row) }
+                    .onFailure { Log.w("KitchenCommander", "Cannot read stored recipe snapshot (" + it.javaClass.simpleName + ")") }.getOrNull()
+            }
+            override fun save(snapshot: RecipeSnapshot?) {
+                val editor = settings.edit()
+                if (snapshot == null) editor.remove("recipe_snapshot")
+                else editor.putString("recipe_snapshot", Json.encodeToString(snapshot))
+                check(editor.commit()) { "Cannot persist recipe progress" }
+            }
+        }
+        Commander(clock, TimerEngine(clock, store), recipes, this, readPreferences(), recipeStore)
     }
     private val neuralScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val neural by lazy { AndroidNeuralEngine(assets, neuralScope, commander::neuralStatus) }
     var session: KitchenSession? = null
+
+    // Durable marker is only a diagnostic; foreground user action is still mandatory
+    // to acquire microphone access after OS/OEM process termination.
+    fun priorSessionInterrupted(): Boolean = session == null && settings.getBoolean("session_was_running", false)
+    fun markSessionStarted() {
+        if (!settings.edit().putBoolean("session_was_running", true).commit()) Log.w("KitchenCommander", "Cannot store session marker")
+    }
+    fun markSessionStopped() {
+        if (!settings.edit().remove("session_was_running").commit()) Log.w("KitchenCommander", "Cannot clear session marker")
+    }
 
     fun updateNeuralSession() {
         val state = commander.state.value
@@ -91,17 +135,51 @@ class KitchenApp : Application(), KitchenOutput {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
+    private var alertChannel = TIMER_CHANNEL_V2
+    fun timerChannelId() = alertChannel
+    fun timerAlertsEnabled(): Boolean = notices.areNotificationsEnabled() &&
+        (notices.getNotificationChannel(alertChannel)?.importance ?: NotificationManager.IMPORTANCE_NONE) != NotificationManager.IMPORTANCE_NONE
+    fun lastMissedAlert(): String? = settings.getString("last_missed_alert", null)
+    private fun recordMissedAlert(text: String) {
+        val message = "Уведомление не доставлено: $text (уведомления отключены в Android)."
+        // Do not retry forever when the user opted out of notifications. Preserve
+        // the delivery outcome before the core acknowledges a completed timer.
+        check(settings.edit().putString("last_missed_alert", message).commit())
+        commander.log(message)
+    }
+    fun timerAlertsAudible(): Boolean = timerAlertsEnabled() &&
+        (notices.getNotificationChannel(alertChannel)?.importance ?: 0) >= NotificationManager.IMPORTANCE_DEFAULT &&
+        notices.getNotificationChannel(alertChannel)?.sound != null &&
+        getSystemService(AudioManager::class.java).getStreamVolume(AudioManager.STREAM_ALARM) > 0
+
     override fun onCreate() {
         super.onCreate()
-        neural.publishStatus()
         val audio = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
-        notices.createNotificationChannels(listOf(
-            NotificationChannel(SESSION_CHANNEL, "Кухонная сессия", NotificationManager.IMPORTANCE_LOW),
-            NotificationChannel(TIMER_CHANNEL, "Завершение таймеров", NotificationManager.IMPORTANCE_HIGH).apply {
-                setSound(null, audio)
+        val oldChannel = notices.getNotificationChannel(TIMER_CHANNEL)
+        val currentChannel = notices.getNotificationChannel(TIMER_CHANNEL_V2)
+        // Android does not allow silently changing an existing channel's sound.
+        // On devices that expose user preferences, migrate ONLY the known default
+        // silent configuration. Preserve blocked or customized channels.
+        alertChannel = when {
+            currentChannel != null -> TIMER_CHANNEL_V2
+            oldChannel == null -> TIMER_CHANNEL_V2
+            Build.VERSION.SDK_INT >= 30 && !oldChannel.hasUserSetSound() &&
+                !oldChannel.hasUserSetImportance() && oldChannel.importance == NotificationManager.IMPORTANCE_HIGH &&
+                oldChannel.sound == null && oldChannel.shouldVibrate() && !oldChannel.canBypassDnd() &&
+                oldChannel.vibrationPattern == null -> TIMER_CHANNEL_V2
+            else -> TIMER_CHANNEL
+        }
+        notices.createNotificationChannel(NotificationChannel(SESSION_CHANNEL, "Кухонная сессия", NotificationManager.IMPORTANCE_LOW))
+        if (alertChannel == TIMER_CHANNEL_V2 && currentChannel == null) {
+            notices.createNotificationChannel(NotificationChannel(alertChannel, "Завершение таймеров и напоминания",
+                NotificationManager.IMPORTANCE_HIGH).apply {
+                setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM), audio)
                 enableVibration(true)
-            },
-        ))
+            })
+        }
+        neural.publishStatus()
+        // Persisted pending completion is recoverable on any process start.
+        alarmFired()
     }
 
     private fun savedSpeechSpeed(): Float {
@@ -167,41 +245,40 @@ class KitchenApp : Application(), KitchenOutput {
     override fun say(text: String, urgent: Boolean, finished: (() -> Unit)?) {
         val current = session
         if (current == null || current.testOnly) {
-            if (urgent) beep()
             finished?.invoke()
         } else current.say(text, urgent, finished)
     }
 
-    override fun stopSession() { session?.stopSelf() }
+    override fun stopSession() { session?.stopRequested() }
 
     private fun launchIntent() = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
     override fun timerFinished(timer: CookingTimer) {
-        val notification = Notification.Builder(this, TIMER_CHANNEL)
+        if (!timerAlertsEnabled()) {
+            recordMissedAlert("таймер «${timer.name}» завершён")
+            return
+        }
+        val notification = Notification.Builder(this, alertChannel)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("Таймер завершён")
             .setContentText(timer.name.replaceFirstChar { it.uppercaseChar() })
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setContentIntent(launchIntent()).setAutoCancel(true).build()
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentIntent(launchIntent()).setAutoCancel(true).setOnlyAlertOnce(true).build()
         notices.notify("timer-${timer.createdAt}-${timer.id}", 1, notification)
     }
 
-    private var ringtone: android.media.Ringtone? = null
-
-    fun beep() {
-        try {
-            ringtone?.stop()
-            val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            val signal = RingtoneManager.getRingtone(this, sound) ?: return
-            signal.audioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
-            ringtone = signal
-            signal.play()
-            handler.postDelayed({ signal.stop() }, 2500)
-        } catch (e: RuntimeException) {
-            Log.w("KitchenCommander", "Fallback timer alert", e)
+    override fun recipeReminder(text: String) {
+        if (!timerAlertsEnabled()) {
+            recordMissedAlert(text)
+            return
         }
+        val notification = Notification.Builder(this, alertChannel)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("Напоминание о рецепте")
+            .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(launchIntent())
+            .setAutoCancel(true).build()
+        notices.notify("recipe-reminder", 2, notification)
     }
 
     fun updateSessionNotice(testOnly: Boolean, status: String?) {
@@ -224,6 +301,7 @@ class KitchenApp : Application(), KitchenOutput {
         const val SESSION_NOTICE_ID = 1
         private const val SESSION_CHANNEL = "session"
         private const val TIMER_CHANNEL = "timer"
+        private const val TIMER_CHANNEL_V2 = "timer_v2"
     }
 }
 

@@ -33,6 +33,9 @@ data class WakeTest(val phrase: String, val status: WakeTestStatus, val heard: S
     val active get() = status == WakeTestStatus.PREPARING || status == WakeTestStatus.LISTENING
 }
 
+data class PendingChoice(val id: Long, val label: String)
+data class PendingQuestion(val text: String, val choices: List<PendingChoice> = emptyList(), val confirmsCancellation: Boolean = false)
+
 data class JournalEntry(val at: Long, val text: String, val trace: CommandTrace? = null)
 data class KitchenState(
     val now: Long,
@@ -53,6 +56,7 @@ data class KitchenState(
     val lastInferenceMs: Long? = null,
     val phraseTest: Pair<CommandTrace, CommandTrace>? = null,
     val testingPhrase: Boolean = false,
+    val pendingQuestion: PendingQuestion? = null,
 ) {
     fun recognitionHints(): List<String> {
         val testPhrase = wakeTest?.takeIf { it.active }?.phrase
@@ -71,6 +75,7 @@ interface KitchenOutput {
     fun acknowledgeWake()
     fun say(text: String, urgent: Boolean = false, finished: (() -> Unit)? = null)
     fun timerFinished(timer: CookingTimer)
+    fun recipeReminder(text: String) {}
     fun timerScheduleChanged(next: Long?)
     fun stopSession()
 }
@@ -81,10 +86,18 @@ class Commander(
     val recipes: List<Recipe>,
     private val output: KitchenOutput,
     preferences: Preferences,
+    recipeStore: RecipeStore? = null,
 ) {
     private val mutable = MutableStateFlow(KitchenState(now = clock.elapsed(), preferences = preferences))
     val state = mutable.asStateFlow()
-    private val recipe = RecipeEngine(clock, timers::start) { report(it) }
+    private val recipe = RecipeEngine(clock, { name, seconds, id -> timers.start(name, seconds, id) },
+        { report(it) }, store = recipeStore, lookup = timers::get,
+        startRunTimer = { name, seconds, id, run, step -> timers.start(name, seconds, id, run, step) },
+        findRunTimer = timers::forRecipeStep,
+        reminder = { text ->
+            if (!state.value.session || state.value.wakeTest?.active == true) output.recipeReminder(text)
+            report(text)
+        })
     private var wakeTestSince = 0L
     private var listeningUntil = 0L
     private var listeningSince = 0L
@@ -95,7 +108,11 @@ class Commander(
     private var sessionVersion = 0
     private var lastTimerId: Long? = null
     private var lastIntent: IntentKind? = null
-    private var lastUnknownAt: Long? = null
+    private var unknownRetries = 0
+    private var capturePausedAt: Long? = null
+    private var capturePausedRevision: Int? = null
+    private var confirmIds = emptySet<Long>()
+    private var conversationDeadline = 0L
     private var dispatchOutcome = ""
     private var dispatchText = ""
 
@@ -106,7 +123,7 @@ class Commander(
             resetConversation()
             sessionVersion++
         }
-        mutable.value = current.copy(preferences = value, voiceFeedback = if (wakeChanged) "" else current.voiceFeedback)
+        mutable.value = mutable.value.copy(preferences = value, voiceFeedback = if (wakeChanged) "" else current.voiceFeedback)
     }
 
     fun prepareWakeTest(phrase: String) {
@@ -131,7 +148,7 @@ class Commander(
     fun cancelWakeTest() { mutable.value = mutable.value.copy(wakeTest = null) }
     private fun resetConversation() {
         closeCommandWindow()
-        confirmUntil = 0
+        clearConfirmation()
         disambiguation = null
         neuralQuestion = null
     }
@@ -141,7 +158,10 @@ class Commander(
         sessionVersion++
         lastTimerId = null
         lastIntent = null
-        lastUnknownAt = null
+        unknownRetries = 0
+        capturePausedAt = null
+        capturePausedRevision = null
+        conversationDeadline = 0
         mutable.value = mutable.value.copy(session = active, voice = if (active) VoiceState.INITIALIZING else VoiceState.OFFLINE,
             level = 0f, phrase = "", voiceFeedback = "", analyzing = false,
             lastCommand = if (active) null else state.value.lastCommand,
@@ -180,8 +200,28 @@ class Commander(
         val activation = Intent.activation(text, preferences.wakePhrase)
         val phrase = activation ?: normalized
         val addressed = activation != null || hasFollowup
+        if (!hasFollowup && listeningUntil != 0L) resetConversation()
+        if (activation != null) {
+            unknownRetries = 0
+            conversationDeadline = clock.elapsed() + 60_000
+        }
+        if (hasFollowup && confirmIds.isNotEmpty() && speechStartedAt < confirmUntil &&
+            clock.elapsed() < conversationDeadline) {
+            // Recognizer returns the segment after trailing silence. Confirm
+            // against its original capture onset, never extend for arbitrary speech.
+            val parsedConfirmation = IntentRouter.classic(phrase, context(addressed))
+            if (parsedConfirmation == Command.Simple.CONFIRM) confirmUntil = minOf(clock.elapsed() + 12_000, conversationDeadline)
+        }
         val context = context(addressed)
         val trace = CommandTrace(text, phrase, mode)
+        if (addressed && Intent.clean(phrase) in setOf("нет", "не надо", "не нужно", "отмена", "не подтверждаю") &&
+            (confirmUntil > 0 || disambiguation != null || neuralQuestion != null || hasFollowup)) {
+            resetConversation()
+            mutable.value = mutable.value.copy(phrase = text, voiceFeedback = "")
+            report("Отменено.")
+            record(trace.copy(outcome = "Уточнение отменено", clarification = true))
+            return null
+        }
         if (hasFollowup && (disambiguation != null || neuralQuestion != null)) {
             val explicitActivation = Intent.activation(text, preferences.wakeLabel)
             val reply = explicitActivation ?: normalized
@@ -213,14 +253,16 @@ class Commander(
             return null
         }
         if (addressed) neuralQuestion = null
-        val classic = if (mode == IntentMode.BERT_ONLY) null else IntentRouter.classic(phrase, context)
-        val recipeCommand = when (classic) {
+        val parsed = IntentRouter.classic(phrase, context)
+        val classic = if (mode == IntentMode.BERT_ONLY) null else parsed
+        val recipeCommand = when (parsed) {
             Command.Simple.NEXT -> context.recipeWaiting
             Command.Simple.REPEAT_STEP, Command.Simple.STOP_RECIPE -> context.activeRecipe
+            Command.Simple.WAIT -> context.recipeWaiting
             else -> false
         }
-        if (!addressed && !recipeCommand && (mode == IntentMode.CLASSIC || !context.recipeWaiting)) {
-            if (classic != null && classic != Command.Simple.UNKNOWN) {
+        if (!addressed && !recipeCommand) {
+            if (parsed != Command.Simple.UNKNOWN) {
                 mutable.value = mutable.value.copy(phrase = text)
                 feedback("Не услышал слово активации. Повтори со словом «${preferences.wakeLabel}».")
                 record(trace.copy(classic = classic, outcome = "Слово активации не распознано"))
@@ -278,8 +320,16 @@ class Commander(
         val resolved = neural?.result
         val command = if (neural == null) trace.classic?.takeUnless { it == Command.Simple.UNKNOWN }
             else resolved?.command
+        val allowed = speech.context.addressed || when (command) {
+            Command.Simple.NEXT, Command.Simple.WAIT -> speech.context.recipeWaiting
+            Command.Simple.REPEAT_STEP, Command.Simple.STOP_RECIPE -> speech.context.activeRecipe
+            else -> false
+        }
         val outcome = when {
+            command == Command.Simple.CONFIRM && IntentRouter.classic(trace.normalized, speech.context) != Command.Simple.CONFIRM -> "Отклонено · требуется явное подтверждение"
+            command != null && !allowed -> "Отклонено · требуется слово активации"
             command != null -> {
+                unknownRetries = 0
                 execute(command)
             }
             resolved?.question != null && speech.context.addressed -> {
@@ -330,9 +380,11 @@ class Commander(
     }
 
     private fun unknownReply() {
-        val now = clock.elapsed()
-        if (lastUnknownAt?.let { now - it < 12000 } == true) return
-        lastUnknownAt = now
+        if (unknownRetries++ > 0) {
+            resetConversation()
+            feedback("Команда не распознана. Скажи слово активации.")
+            return
+        }
         prompt("Не удалось разобрать команду. Повтори, пожалуйста.")
     }
 
@@ -380,12 +432,41 @@ class Commander(
     private fun openCommandWindow(startedAt: Long = clock.elapsed()) {
         listeningRevision++
         listeningSince = startedAt
-        listeningUntil = clock.elapsed() + 12000
+        if (conversationDeadline <= clock.elapsed()) conversationDeadline = clock.elapsed() + 60_000
+        listeningUntil = minOf(clock.elapsed() + 12_000, conversationDeadline)
+        if (capturePausedAt != null) capturePausedRevision = listeningRevision
+    }
+
+    // These are capture-epoch transitions, not per-frame notifications.
+    fun captureSuspended() {
+        if (capturePausedAt != null) return
+        capturePausedAt = clock.elapsed()
+        capturePausedRevision = listeningRevision.takeIf { listeningUntil > clock.elapsed() }
+    }
+
+    fun captureReady() {
+        val pausedAt = capturePausedAt ?: return
+        val revision = capturePausedRevision
+        capturePausedAt = null
+        capturePausedRevision = null
+        if (!state.value.session || revision != listeningRevision || listeningUntil == 0L) return
+        if (clock.elapsed() - pausedAt > 60_000 || clock.elapsed() >= conversationDeadline) {
+            resetConversation()
+            return
+        }
+        listeningUntil = minOf(clock.elapsed() + 12_000, conversationDeadline)
+        if (confirmIds.isNotEmpty()) confirmUntil = listeningUntil
+    }
+
+    private fun clearConfirmation() {
+        confirmUntil = 0L
+        confirmIds = emptySet()
     }
 
     private fun closeCommandWindow() {
         listeningRevision++
         listeningUntil = 0
+        mutable.value = mutable.value.copy(pendingQuestion = null)
     }
 
     fun startRecipe(value: Recipe) {
@@ -401,6 +482,8 @@ class Commander(
     }
 
     fun dispatch(command: Command) {
+        sessionVersion++
+        if (command != Command.Simple.CONFIRM) resetConversation()
         execute(command)
     }
 
@@ -408,7 +491,7 @@ class Commander(
         tick()
         dispatchOutcome = "Выполнено"
         dispatchText = ""
-        if (command != Command.Simple.CONFIRM) confirmUntil = 0
+        if (command != Command.Simple.CONFIRM) clearConfirmation()
         log("Команда · $command")
         when (command) {
             is Command.Start -> {
@@ -439,16 +522,25 @@ class Commander(
                 if (timers.active().isEmpty()) report("Активных таймеров нет.")
                 else {
                     dispatchOutcome = "Ожидается подтверждение"
-                    confirmUntil = clock.elapsed() + 20000
+                    confirmIds = timers.active().map(CookingTimer::id).toSet()
+                    confirmUntil = clock.elapsed() + 20_000
                     prompt("Отменить все таймеры? Скажи «Подтверждаю».")
                 }
             }
             Command.Simple.CONFIRM -> {
                 if (clock.elapsed() < confirmUntil) {
-                    confirmUntil = 0
-                    timers.active().forEach { recipe.timerEnded(timers.change(it, Command.Action.CANCEL, 0)) }
-                    report("Все таймеры отменены.")
-                } else report("Нет команды, которую нужно подтвердить.")
+                    val targets = timers.active().filter { it.id in confirmIds }
+                    clearConfirmation()
+                    targets.forEach { timer -> recipe.timerChanged(timer, timers.change(timer, Command.Action.CANCEL, 0), Command.Action.CANCEL) }
+                    if (targets.isEmpty()) {
+                        dispatchOutcome = "Отклонено"
+                        report("Выбранные таймеры уже завершены.")
+                    } else report(if (timers.active().isEmpty()) "Все таймеры отменены." else "Выбранные таймеры отменены.")
+                } else {
+                    clearConfirmation()
+                    dispatchOutcome = "Отклонено"
+                    report("Нет команды, которую нужно подтвердить.")
+                }
             }
             Command.Simple.HELP -> report("Скажи «${state.value.preferences.wakeLabel}, макароны на две минуты». Все примеры есть в разделе «Голосовые команды» в настройках.")
             Command.Simple.REPEAT -> report(lastReply.ifBlank { "Пока нечего повторять." })
@@ -456,9 +548,9 @@ class Commander(
                 dispatchText = "Кухонная сессия завершена."
                 output.say("Кухонная сессия завершена.") { if (state.value.session) output.stopSession() }
             }
-            Command.Simple.NEXT -> if (!recipe.confirm()) report("Сейчас рецепт не ожидает подтверждения.")
-            Command.Simple.REPEAT_STEP -> if (!recipe.repeat()) report("Нет активной инструкции.")
-            Command.Simple.STOP_RECIPE -> report(if (recipe.stop()) "Рецепт отменён." else "Активного рецепта нет.")
+            Command.Simple.NEXT -> if (!recipe.confirm()) reject("Сейчас рецепт не ожидает подтверждения.")
+            Command.Simple.REPEAT_STEP -> if (!recipe.repeat()) reject("Нет активной инструкции.")
+            Command.Simple.STOP_RECIPE -> if (recipe.stop()) report("Рецепт отменён.") else reject("Активного рецепта нет.")
             Command.Simple.WAIT -> dispatchText = "Продолжение отложено."
             Command.Simple.UNKNOWN -> prompt("Не удалось разобрать команду. Повтори, пожалуйста.")
         }
@@ -468,10 +560,10 @@ class Commander(
         return outcome
     }
 
-    fun changeTimer(timer: CookingTimer, action: Command.Action) {
+    fun changeTimer(timer: CookingTimer, action: Command.Action, seconds: Long = 0) {
         tick()
         val current = timers.active().firstOrNull { it.id == timer.id } ?: return
-        apply(current, action, 0)
+        apply(current, action, seconds)
         tick()
     }
 
@@ -554,33 +646,95 @@ class Commander(
         lastTimerId = timer.id
         val updated = timers.change(timer, action, seconds)
         val name = timer.name.capitalizeName()
-        if (action == Command.Action.CANCEL) recipe.timerEnded(updated)
+        recipe.timerChanged(timer, updated, action)
         report(when (action) {
             Command.Action.CANCEL -> styled("$name — таймер отменён.", "$name — отставить!", "$name — таймер снят с дежурства.")
             Command.Action.PAUSE -> "$name — пауза."
             Command.Action.RESUME -> if (updated.status == timer.status) "$name — таймер уже идёт." else "$name — таймер продолжен."
-            Command.Action.RESET -> "$name — таймер перезапущен."
+            Command.Action.RESET -> if (updated.status == TimerStatus.PAUSED) "$name — время сброшено, таймер на паузе." else "$name — таймер перезапущен."
             else -> "$name — осталось ${spokenTime(updated.remaining(clock.elapsed()))}."
         })
     }
 
     fun tick() {
+        recipe.restore()
         timers.due().forEach { timer ->
-            log("Таймер завершён · ${timer.name}")
-            output.timerFinished(timer)
-            val name = timer.name.capitalizeName()
-            report(styled("$name — таймер завершён.", "Внимание! $name — таймер завершён!", "Время вышло! Проверь: $name."), true)
-            recipe.timerEnded(timer)
+            try {
+                output.timerFinished(timer)
+                recipe.timerEnded(timer)
+                timers.acknowledgeDelivery(timer.id)
+                log("Таймер завершён · ${timer.name}")
+                val name = timer.name.capitalizeName()
+                report(styled("$name — таймер завершён.", "Внимание! $name — таймер завершён!", "Время вышло! Проверь: $name."), true)
+            } catch (failure: Exception) {
+                log("Доставка таймера ${timer.name} отложена: ${failure.message.orEmpty()}")
+            }
         }
-        recipe.tick()
+        try {
+            recipe.tick()
+        } catch (failure: Exception) {
+            log("Доставка напоминания отложена: ${failure.message.orEmpty()}")
+        }
         refresh()
     }
 
-    fun updateClock() { mutable.value = mutable.value.copy(now = clock.elapsed()) }
+    fun updateClock() {
+        val current = mutable.value
+        mutable.value = current.copy(now = clock.elapsed(), pendingQuestion = current.pendingQuestion.takeIf {
+            clock.elapsed() < conversationDeadline &&
+                (capturePausedAt != null || listeningUntil > clock.elapsed())
+        })
+    }
+
+    fun replyToQuestion(text: String) {
+        val pending = state.value.pendingQuestion ?: return
+        val now = clock.elapsed()
+        if (now >= conversationDeadline || (now >= listeningUntil && capturePausedAt == null)) {
+            resetConversation()
+            return
+        }
+        sessionVersion++ // UI won the race; discard an in-flight voice decision.
+        val normalized = Intent.normalize(text)
+        if (Intent.clean(normalized) in setOf("нет", "не надо", "не нужно", "отмена", "не подтверждаю")) {
+            cancelQuestion()
+            return
+        }
+        val trace = CommandTrace(text, normalized, IntentMode.CLASSIC)
+        val current = context()
+        if (pending.confirmsCancellation) {
+            if (IntentRouter.classic(normalized, current) != Command.Simple.CONFIRM) {
+                feedback("Подтверди или отмени действие.")
+                return
+            }
+            if (capturePausedAt != null && confirmUntil <= now) confirmUntil = minOf(now + 12_000, conversationDeadline)
+            closeCommandWindow()
+            record(trace.copy(outcome = execute(Command.Simple.CONFIRM), clarification = true))
+        } else if (!followup(trace, current)) {
+            feedback("Ответ не подходит к текущему уточнению.")
+        }
+    }
+
+    fun cancelQuestion() {
+        if (state.value.pendingQuestion == null) return
+        sessionVersion++
+        resetConversation()
+        feedback("Уточнение отменено")
+    }
+
+    fun chooseQuestion(id: Long) {
+        if (state.value.pendingQuestion?.choices?.none { it.id == id } != false) return
+        val index = disambiguation?.ids?.indexOf(id)?.takeIf { it >= 0 } ?: return
+        replyToQuestion("номер ${index + 1}")
+    }
 
     private fun refresh() {
         mutable.value = mutable.value.copy(now = clock.elapsed(), timers = timers.active(), recipe = recipe.progress())
         output.timerScheduleChanged(listOfNotNull(timers.nextDeadline(), recipe.nextDeadline()).minOrNull())
+    }
+
+    private fun reject(text: String) {
+        dispatchOutcome = "Отклонено"
+        report(text)
     }
 
     private fun report(text: String, urgent: Boolean = false) {
@@ -594,11 +748,20 @@ class Commander(
         val startedAt = clock.elapsed()
         openCommandWindow(startedAt)
         val revision = listeningRevision
+        val choices = disambiguation?.ids.orEmpty().mapNotNull { id ->
+            timers.active().firstOrNull { it.id == id }?.let {
+                PendingChoice(id, "${it.name} — ${spokenTime(it.remaining(clock.elapsed()))}")
+            }
+        }
+        mutable.value = mutable.value.copy(pendingQuestion = PendingQuestion(text, choices, confirmIds.isNotEmpty()))
         lastReply = text
         dispatchText = text
         log(text)
         output.say(text) {
-            if (state.value.session && listeningRevision == revision) openCommandWindow(startedAt)
+            if (state.value.session && listeningRevision == revision && clock.elapsed() < conversationDeadline) {
+                listeningUntil = minOf(clock.elapsed() + 12_000, conversationDeadline)
+                if (confirmIds.isNotEmpty()) confirmUntil = listeningUntil
+            }
         }
     }
 

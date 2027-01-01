@@ -26,7 +26,8 @@ object Intent {
         "шестьсот" to 600, "семьсот" to 700, "восемьсот" to 800, "девятьсот" to 900,
     )
     private val noise = Regex("[^а-я0-9a-z ]")
-    fun normalize(text: String) = text.lowercase().replace('ё', 'е').replace(noise, " ")
+    fun normalize(text: String) = text.lowercase().replace('ё', 'е')
+        .replace(Regex("(^|\\s)-\\s*(?=\\d)"), "$1минус ").replace(noise, " ")
         .trim().replace(Regex("\\s+"), " ")
 
     const val DEFAULT_WAKE = "Коммандер"
@@ -105,52 +106,78 @@ object Intent {
     private val halfUnits = mapOf("полчаса" to 1800L, "полминуты" to 30L, "полторы минуты" to 90L, "полторы минутки" to 90L,
         "полтора часа" to 5400L, "четверть часа" to 900L)
     private data class Duration(val start: Int, val seconds: Long)
+    /** Parse one number, not an arbitrary decreasing sum of number words. */
+    private fun wholeNumber(words: List<String>): Long? {
+        if (words.isEmpty()) return null
+        if (words.size == 1) return (numbers[words[0]]?.toLong() ?: words[0].toLongOrNull())?.takeIf { it in 0..86400 }
+        val values = words.map { numbers[it] ?: return null }
+        var index = 0
+        var total = 0
+        if (values[index] in 100..900 && values[index] % 100 == 0) total += values[index++]
+        if (index < values.size) {
+            val value = values[index++]
+            if (value !in 1..99) return null
+            total += value
+            if (value in 20..90 && value % 10 == 0 && index < values.size) {
+                val one = values[index++]
+                if (one !in 1..9) return null
+                total += one
+            }
+        }
+        return total.toLong().takeIf { index == values.size }
+    }
+
+    private val halfNumberWords = setOf("полтора", "полторы", "половиной", "половина")
     private fun duration(words: List<String>): Duration? {
         for (start in words.indices) {
             val preceding = words.getOrNull(start - 1)
-            if (preceding in units || preceding in numbers || preceding?.toLongOrNull() != null) continue
+            // Do not salvage the tail of an ill-formed number.
+            if (preceding in units || preceding in numbers || preceding in halfNumberWords ||
+                preceding?.toLongOrNull() != null || preceding in setOf("минус", "плюс", "половиной", "четверть")) continue
             val durationWords = words.drop(start)
             halfUnits[durationWords.joinToString(" ")]?.let { return Duration(start, it) }
-            var current = 0L
+            var number = mutableListOf<String>()
             var total = 0L
-            var hasNumber = false
             var lastUnit = Long.MAX_VALUE
             var valid = true
-            for ((index, word) in durationWords.withIndex()) {
-                if (word == "и" && index > 0 && index < durationWords.lastIndex && durationWords[index - 1] in units) continue
+            var index = 0
+            while (index < durationWords.size) {
+                val word = durationWords[index++]
+                if (word == "и" && number.isEmpty() && total > 0 && index < durationWords.size) continue
                 val unit = units[word]
                 if (unit != null) {
-                    if (!hasNumber && total == 0L && word in implicitOne) {
-                        current = 1
-                        hasNumber = true
+                    val value = when {
+                        number.isEmpty() && word in implicitOne -> 1L
+                        number == listOf("полтора") || number == listOf("полторы") -> 1L
+                        number.takeLast(2) == listOf("с", "половиной") -> wholeNumber(number.dropLast(2))
+                        else -> wholeNumber(number)
                     }
-                    if (!hasNumber || unit >= lastUnit) {
-                        valid = false
-                        break
+                    var half = number == listOf("полтора") || number == listOf("полторы") ||
+                        number.takeLast(2) == listOf("с", "половиной")
+                    if (index + 1 < durationWords.size && durationWords.subList(index, index + 2) == listOf("с", "половиной")) {
+                        if (half) { valid = false; break }
+                        half = true
+                        index += 2
                     }
-                    total += current * unit
+                    if (value == null || unit >= lastUnit || half && unit == 1L) { valid = false; break }
+                    total += value * unit + if (half) unit / 2 else 0
                     lastUnit = unit
-                    current = 0
-                    hasNumber = false
+                    number.clear()
                 } else {
-                    val value = numbers[word]?.toLong() ?: word.toLongOrNull()
-                    if (value == null || value !in 0..86400 ||
-                        (hasNumber && (current % 10 != 0L || value >= current || word.first().isDigit()))) {
-                        valid = false
-                        break
+                    if (word !in numbers && word.toLongOrNull() == null && word !in halfNumberWords && word != "с") {
+                        valid = false; break
                     }
-                    current += value
-                    hasNumber = true
+                    number.add(word)
                 }
             }
-            if (valid && !hasNumber && total in 1..86400) return Duration(start, total)
+            if (valid && number.isEmpty() && total in 1..86400) return Duration(start, total)
         }
         return null
     }
 
     private val simplePhrases = mapOf(
         Command.Simple.LIST to "какие таймеры активны|что у нас готовится|список таймеров|покажи таймеры|перечисли таймеры|какие есть таймеры|какие таймеры идут|что на таймерах|назови активные таймеры|озвучь таймеры|что сейчас готовится|есть ли таймеры",
-        Command.Simple.CANCEL_ALL to "отмени все таймеры|отменить все таймеры|сбрось все таймеры|удали все таймеры|сними все таймеры|очисти таймеры|обнули все таймеры|выключи все таймеры|останови все таймеры",
+        Command.Simple.CANCEL_ALL to "отмени все таймеры|отменить все таймеры|сбрось все таймеры|удали все таймеры|сними все таймеры|очисти таймеры|почисти весь список таймеров|очисти весь список таймеров|обнули все таймеры|выключи все таймеры|останови все таймеры",
         Command.Simple.CONFIRM to "да|подтверждаю|да подтверждаю|подтверди|все верно",
         Command.Simple.HELP to "помощь|что ты умеешь|список команд|какие команды|как тобой пользоваться|подскажи команды|что можно сказать",
         Command.Simple.REPEAT to "повтори|повтори ответ|скажи еще раз|повтори пожалуйста|повтори последнее|еще раз|что ты сказал",
@@ -166,8 +193,8 @@ object Intent {
         Command.Action.RESUME to "продолжи|возобнови|сними с паузы|убери паузу|продолжай отсчет|запусти дальше",
         Command.Action.RESET to "запусти заново|сбрось таймер|перезапусти|начни заново|перезапустить|заново запусти",
         Command.Action.CANCEL to "удали|сними таймер|отмени|отменить|убери|выключи|останови|отключи",
-        Command.Action.SET to "измени время для|измени|поменяй|переставь|замени время для",
-        Command.Action.ADD to "добавь|прибавь|накидай|увеличь|продли|прибавить",
+        Command.Action.SET to "измени время для|замени время для|замени время у|перенастрой таймер|измени|поменяй|переставь",
+        Command.Action.ADD to "увеличь время для|добавь|прибавь|накидай|увеличь|продли|прибавить",
         Command.Action.SUBTRACT to "убавь|вычти|отними|сократи|уменьши|сними",
     ).flatMap { (action, phrases) -> phrases.split('|').map { it to action } }
         .sortedByDescending { it.first.length }
@@ -184,7 +211,9 @@ object Intent {
     internal fun clean(text: String) = normalize(text).replace(courtesy, " ").split(' ')
         .filter { it.isNotEmpty() && it !in fillers }.distinctAdjacent().joinToString(" ")
 
-    private fun List<String>.distinctAdjacent() = filterIndexed { index, word -> word != getOrNull(index - 1) }
+    private fun List<String>.distinctAdjacent() = filterIndexed { index, word ->
+        word != getOrNull(index - 1) || word in numbers || word in units || word.toLongOrNull() != null
+    }
     internal fun explicitCommand(text: String): Boolean {
         val phrase = clean(text)
         return phrase in simplePhrases || (starts + recipeStarts + actions.map { it.first }).any { phrase.startsWith("$it ") }
@@ -198,7 +227,9 @@ object Intent {
         activated: Boolean = false,
         activeTimerNames: List<String> = emptyList(),
     ): Command {
+        if (Regex("(?:^|\\s)-\\s*\\d").containsMatchIn(text)) return Command.Simple.UNKNOWN
         val phrase = clean(text)
+        if (NeuralArguments.exclusion(phrase) != null) return Command.Simple.UNKNOWN
         simplePhrases[phrase]?.let { return it }
         if (hasIndirectSpeech(phrase)) return Command.Simple.UNKNOWN
         val words = phrase.split(' ')
@@ -250,7 +281,7 @@ object Intent {
             if (action == Command.Action.ADD || action == Command.Action.SUBTRACT || action == Command.Action.SET) {
                 val parts = tail.split(' ')
                 val time = duration(parts) ?: return Command.Simple.UNKNOWN
-                val name = parts.take(time.start).joinToString(" ").removeSuffix(" на")
+                val name = parts.take(time.start).joinToString(" ").removeSuffix(" на").removeSuffix(" еще").removePrefix("для ").removePrefix("у ")
                 return if (name.isBlank()) Command.Simple.UNKNOWN else Command.Timer(action, name, time.seconds)
             }
             return Command.Timer(action, tail)
@@ -272,6 +303,8 @@ object Intent {
         return timerStart(words.take(time.start).joinToString(" ").removeSuffix(" на").takeUnless { it == "на" }.orEmpty(), time)
     }
 
+    internal fun containsDurationUnit(text: String) = text.split(' ').any { it in units || it in halfUnits }
+
     internal data class SpokenDuration(val first: Int, val end: Int, val seconds: Long)
 
     internal fun spokenDurations(words: List<String>): List<SpokenDuration> = buildList {
@@ -290,7 +323,10 @@ object Intent {
     }.asReversed()
 
     private fun timerStart(name: String, time: Duration): Command {
-        if (name.startsWith("не ") || name == "не" || name.split(' ').size > 5) return Command.Simple.UNKNOWN
+        if (name.startsWith("не ") || name == "не" || name.split(' ').size > 5 ||
+            name.split(' ').any { it in setOf("на", "для", "через", "минус", "плюс", "ровно", "осталось", "остаться",
+                "оставшееся", "оставшиеся", "должно", "теперь", "вместо", "прежнего", "прошло", "всего", "хотя", "надо", "нужно", "время", "времени", "отсчет", "отсчета", "таймер", "таймера", "значение", "укоротить", "убавь") } ||
+            Regex("(?:^| )[а-я]+(?:лся|лась|лись)(?= |$)").containsMatchIn(name)) return Command.Simple.UNKNOWN
         val corrected = when (name) {
             "пелешки", "пелмешки", "пемешки", "пельешки" -> "пельмешки"
             else -> name

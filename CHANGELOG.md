@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.3 — reliability pass
+
+- Recover repeated zero-signal capture and temporary recording failures with bounded backoff; distinguish Android policy and user permission from transport failure. Keep the microphone closed while speaking and buffer bounded audio during inference.
+- Limit conversational retries, validate activation and pending action identity, reject stale confirmations and explicit missing timer targets. Improve Russian duration parsing and reject conflicting operations.
+- Persist pending timer completion and recipe progress, use independent Android timer notifications, make pause/reset reminders follow active cooking time, and retain valid timer rows if one row is unreadable.
+- Make permissions, interruption, recovery and pending voice questions actionable; improve timer controls and accessibility.
+- Add local regression tests, sequential locked-screen emulator commands, and native alignment/signature checks.
+
 ## 0.2.2
 
 - Recognize timer names in cancellation commands such as «Отмени таймер для риса».

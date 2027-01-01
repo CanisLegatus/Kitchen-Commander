@@ -151,7 +151,7 @@ interface NeuralEngine {
 
 object NeuralArguments {
     private val negation = Regex("(?:^| )(не|нет|нельзя|никогда|ни|сказал[аи]?|говорил[аи]?|попросил[аи]?|якобы|цитата)(?= |$)")
-    private val mixed = Regex(" (?:и|или|а потом|а то) (?:отмени|удали|останови|продли|добавь|убавь|сними|выключи|начни|запусти|поставь|измени|продолжи|перезапусти) ")
+    private val mixed = Regex(" (?:и|или|а потом|а то|потом|затем) (?:отмени|удали|останови|продли|добавь|убавь|сними|выключи|начни|запусти|поставь|измени|продолжи|перезапусти|приостанови)(?= |$)")
     private val reference = Regex("(?:^| )(его|ее|их|им|ему|ей|этот|этот таймер|этого|этому|эти|тот|последний|последнему)(?= |$)")
     private val confirms = Regex("^(?:да(?: все верно| согласен| согласна| подтверждаю)?|все верно|подтверди|подтверждаю(?: отмену(?: всех таймеров)?)?|разрешаю отменить все таймеры)$")
     private val completion = Regex("^(?:да |уже )?(?:готов[оаы]?|я готов[а]?|все готово|сделал[аи]?|сделано|все сделано|ну все|все|я закончил[аи]?|можем продолжать|можно продолжать|(?:все )?управилс[яь]|справил(?:ся|ась)|давай дальше|следующий (?:шаг|этап)|дальше|что дальше)(?: уже)?$")
@@ -161,14 +161,32 @@ object NeuralArguments {
     private val startRequest = Regex("^(?:(?:мне )?(?:надо|нужно|хочу|бы) )?(?:поставь|запусти|установи|заведи|засеки|отсчитай|включи|создай|добавь|начни|поставить|засечь)(?= |$)")
     private val startLead = Regex("^(?:(?:мне )?(?:надо|нужно|нужен|хочу) |(?:поставь|запусти|установи|заведи|засеки|отсчитай|включи|создай|добавь|начни|поставить|засечь) |(?:таймер|отсчет|для) )+")
     private val reporting = Regex("(?:^| )(?:[а-я]+(?:лся|лась|лись)|прошло|испекл[аио]|переварил[аио]?|щас|сегодня|вчера|через|хотя|всего|осталось)(?= |$)")
+    private val stopSessionCue = Regex("(?:^| )(?:сесси[а-я]*|сеанс[а-я]*|микрофон[а-я]*|прослушивани[а-я]*|голос[а-я]*|голосов[а-я]*)(?= |$)")
+    private val stopVerb = Regex("(?:законч|заверш|прекрат|переста|остан|отключ|выключ|сворач|закры|хватит|выход)")
+    private val recipeCue = Regex("(?:рецепт|пошагов|инструкц)")
     private val repeatCue = Regex("(?:повтор|еще раз|снова|заново|ответ|реплик|сообщен|слыш|сказ|озвуч|проговор|произнес|фраз)")
     private val generic = setOf("таймер", "таймера", "таймеру", "таймере", "счетчик", "отсчет", "отсчета", "отсчету", "время", "времени")
     private val appliances = Regex("(?:^| )(духовк[ауеи]|плит[ауеы]|микроволновк[ауеи]|свет|музык[ауеи]|телевизор|вытяжк[ауеи])(?= |$)")
     private val externalAction = Regex("^(?:включи|выключи|запусти|останови|убавь|прибавь|поставь|отключи) ")
     private val timerNoun = Regex("(?:^| )(таймер[а-я]*|отсчет[а-я]*|счетчик[а-я]*)(?= |$)")
-    private val noTargetWords = Regex(" (?:на|для|у|по|с|от|для моего|для моей) ([а-я0-9a-z]+)$")
+    // A lone timer is not an implicit target just because no name matched.
+    // These are grammatical scaffolding words, never arbitrary noun stems.
+    private val unnamedWords = setOf(
+        "таймер", "таймера", "таймеру", "таймере", "отсчет", "отсчета", "отсчету", "счетчик", "время", "времени",
+        "остаток", "оставшееся", "оставшегося", "длительность", "дольше", "короче", "раньше", "позже", "немного",
+        "можно", "можешь", "надо", "нужно", "мне", "бы", "давай", "какой", "сколько", "еще", "ровно", "на", "до",
+        "для", "у", "по", "с", "от", "к", "из", "в", "это", "этого", "этот", "этому", "тот", "его", "ее", "им", "их", "ему", "ей",
+        "добавь", "прибавь", "накинь", "накидай", "увеличь", "продли", "прибавить", "убавь", "вычти", "отними",
+        "сократи", "уменьши", "сними", "приостанови", "поставь", "паузу", "пауза", "заморозь", "притормози",
+        "продолжи", "возобнови", "убери", "сбрось", "перезапусти", "заново", "запусти", "начни",
+        "измени", "поменяй", "переставь", "замени", "проверь", "покажи", "осталось", "жди", "ждать",
+        "накинуть", "докинь", "отминусуй", "вычитай", "укороти", "временно", "ненадолго", "сбавь", "установи", "новое", "значение", "сделай", "новую", "только"
+    )
+    private fun noExplicitTarget(arguments: String) = arguments.trim().split(' ').all { it.isEmpty() || it in unnamedWords }
+
 
     internal fun exclusion(phrase: String): String? = when {
+        Regex("(?:^| )(?:минус|отрицательн[а-я]*)(?= |$)").containsMatchIn(phrase) -> "Отрицательная длительность"
         mixed.containsMatchIn(phrase) -> "Несколько действий в одной фразе"
         externalAction.containsMatchIn(phrase) && appliances.containsMatchIn(phrase) && !timerNoun.containsMatchIn(phrase) ->
             "Действие относится к другому устройству"
@@ -188,9 +206,12 @@ object NeuralArguments {
                 time?.let { Clarified(seconds = it.seconds) }
             }
             ArgumentSlot.TIMER -> {
-                val name = Intent.matchingTimers(phrase, context.timers).firstOrNull()
-                    ?: Intent.matchingTimers(Intent.timerReplyName(phrase), context.timers).firstOrNull()
-                name?.let { Clarified(name = it.name) }
+                val candidates = Intent.matchingTimers(phrase, context.timers).ifEmpty {
+                    Intent.matchingTimers(Intent.timerReplyName(phrase), context.timers)
+                }
+                // Keep identical names for Commander.control to disambiguate by numbered IDs.
+                candidates.takeIf { matches -> matches.map { Intent.nameKey(it.name) }.distinct().size == 1 }
+                    ?.firstOrNull()?.let { Clarified(name = it.name) }
             }
             ArgumentSlot.RECIPE -> {
                 val name = exactName(phrase, context.recipes.map { it.name })
@@ -222,12 +243,27 @@ object NeuralArguments {
         if (!context.addressed && kind !in setOf(IntentKind.NEXT, IntentKind.WAIT)) {
             return Interpretation(reason = "Слово активации не распознано")
         }
+        // A strong model guess cannot reverse an unambiguous syntactic action.
+        // Classic may deliberately reject unsupported syntax; UNKNOWN is not a contrary intent.
+        val deterministic = Intent.parse(phrase, context.recipeReplies, context.recipeWaiting)
+        val confidentSyntax = deterministic != Command.Simple.UNKNOWN &&
+            (deterministic !is Command.Start || IntentRouter.fallback(phrase, deterministic, context) == null)
+        if (confidentSyntax && IntentKind.of(deterministic) != kind &&
+            (deterministic is Command.Timer || deterministic is Command.Start ||
+                kind in setOf(IntentKind.START, IntentKind.CANCEL_ALL, IntentKind.CANCEL, IntentKind.STOP))) {
+            return Interpretation(reason = "Намерение противоречит явной команде")
+        }
         val words = phrase.split(' ')
         val seconds = Intent.spokenDurations(words)
         val time = seconds.singleOrNull()
         val duration = clarified?.seconds ?: time?.seconds
         val arguments = if (time == null) phrase else (words.take(time.first) + words.drop(time.end)).joinToString(" ")
         val action = kind.timerAction
+        if (time != null && clarified?.seconds == null &&
+            kind in setOf(IntentKind.START, IntentKind.ADD, IntentKind.SUBTRACT, IntentKind.SET) &&
+            Intent.containsDurationUnit(arguments)) {
+            return question(ArgumentSlot.DURATION, "Назови одну корректную длительность.")
+        }
         if (action == Command.Action.CANCEL) {
             return accepted(Command.Timer(action, clarified?.name ?: cancellationTarget(phrase, context)))
         }
@@ -238,14 +274,23 @@ object NeuralArguments {
             }
             val names = matchingNames(arguments, context.timers.map { it.name })
             if (names.size > 1 && clarified?.name == null) return question(ArgumentSlot.TIMER, "Какой таймер? Назови его полностью.")
-            val explicit = names.singleOrNull()
+            val explicit = names.singleOrNull()?.takeIf { target ->
+                val key = Intent.nameKey(target)
+                val tokens = arguments.split(' ')
+                tokens.indices.any { first ->
+                    (1..minOf(5, tokens.size - first)).any { length ->
+                        val candidate = Intent.nameKey(tokens.subList(first, first + length).joinToString(" "))
+                        (candidate == key || candidate == "яйц" && key == "вареные яйц") &&
+                            noExplicitTarget((tokens.take(first) + tokens.drop(first + length)).joinToString(" "))
+                    }
+                }
+            }
             val last = context.timers.firstOrNull { it.id == context.lastTimerId }
-            val missingName = noTargetWords.find(arguments.trim())?.groupValues?.get(1)
             val name = when {
                 clarified?.name != null -> clarified.name
                 explicit != null -> explicit
+                !noExplicitTarget(arguments) -> null
                 reference.containsMatchIn(arguments) -> last?.name ?: context.timers.singleOrNull()?.name
-                missingName != null && missingName !in generic -> null
                 action in setOf(Command.Action.RESET, Command.Action.SET) &&
                     !arguments.split(' ').any { it in generic } -> null
                 else -> context.timers.singleOrNull()?.name
@@ -255,13 +300,17 @@ object NeuralArguments {
         }
         return when (kind) {
             IntentKind.START -> {
-                val bareName = time != null && time.end == words.size && time.first <= 4 &&
+                val bareName = deterministic is Command.Start && time != null && time.end == words.size &&
                     !reporting.containsMatchIn(words.take(time.first).joinToString(" "))
                 if (!bareName && !startCue.containsMatchIn(phrase) && !startRequest.containsMatchIn(phrase)) {
                     return Interpretation(reason = "В формулировке нет запроса на отсчёт")
                 }
                 if (duration == null) return question(ArgumentSlot.DURATION,
                     if (seconds.size > 1) "Назови одну длительность." else "На какое время поставить таймер?")
+                if (time != null && deterministic == Command.Simple.UNKNOWN &&
+                    Regex("(?:^| )(?:прошло|переварился|вместо|прежнего|должно|остаться|оставшееся|теперь)(?= |$)").containsMatchIn(phrase)) {
+                    return Interpretation(reason = "Длительность относится не к новому таймеру")
+                }
                 val candidate = arguments.trim().removeSuffix(" на").removeSuffix(" через").removeSuffix(" в")
                 val tail = time?.let { words.drop(it.end).joinToString(" ") }.orEmpty()
                 val explicit = (afterDurationName.find(tail) ?: forName.find(candidate))
@@ -284,7 +333,8 @@ object NeuralArguments {
             }
             IntentKind.NEXT -> when {
                 !context.recipeWaiting -> Interpretation(reason = "Рецепт не ждёт подтверждения")
-                !context.addressed && !completion.matches(phrase) && phrase !in context.recipeReplies ->
+                deterministic != Command.Simple.NEXT && !completion.matches(phrase) &&
+                    phrase !in context.recipeReplies.map(Intent::clean) ->
                     Interpretation(reason = "Фраза не похожа на ответ на шаг")
                 else -> accepted(Command.Simple.NEXT)
             }
@@ -292,8 +342,17 @@ object NeuralArguments {
                 else Interpretation(reason = "Нет активного диалога")
             IntentKind.CONFIRM -> if (context.awaitingConfirm && confirms.matches(phrase)) accepted(Command.Simple.CONFIRM)
                 else Interpretation(reason = "Нет явного подтверждения ожидаемой команды")
-            IntentKind.STOP_RECIPE, IntentKind.REPEAT_STEP -> if (context.activeRecipe) accepted(Command.Simple.valueOf(kind.name))
+            IntentKind.STOP_RECIPE -> when {
+                !context.activeRecipe -> Interpretation(reason = "Нет активного рецепта")
+                deterministic == Command.Simple.STOP_RECIPE || recipeCue.containsMatchIn(phrase) && stopVerb.containsMatchIn(phrase) ->
+                    accepted(Command.Simple.STOP_RECIPE)
+                else -> Interpretation(reason = "Нет явного запроса завершить рецепт")
+            }
+            IntentKind.REPEAT_STEP -> if (context.activeRecipe) accepted(Command.Simple.REPEAT_STEP)
                 else Interpretation(reason = "Нет активного рецепта")
+            IntentKind.STOP -> if (deterministic == Command.Simple.STOP ||
+                stopSessionCue.containsMatchIn(phrase) && stopVerb.containsMatchIn(phrase)) accepted(Command.Simple.STOP)
+                else Interpretation(reason = "Нет явного запроса завершить голосовую сессию")
             IntentKind.CANCEL_ALL -> if (Regex("(?:^| )(все|каждый|разом|сразу)(?= |$)").containsMatchIn(phrase) &&
                 timerNoun.containsMatchIn(phrase)) accepted(Command.Simple.CANCEL_ALL)
                 else Interpretation(reason = "Фраза не указывает явно на отмену всех таймеров")

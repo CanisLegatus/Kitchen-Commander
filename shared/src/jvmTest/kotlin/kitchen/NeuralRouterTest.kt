@@ -60,6 +60,32 @@ class NeuralRouterTest {
         assertEquals(1, model.calls)
     }
 
+    /** Mandatory transcript-only gate: does not depend on downloaded inference assets. */
+    @Test
+    fun classicDoesNotMutateOnWrongInterpretationsInRegressionCorpus() = runBlocking {
+        val samples = root.resolve("scripts/neural/evaluation.tsv").readLines()
+            .filterNot { it.startsWith("#") || it.isBlank() }.flatMap { row ->
+                val (label, _, heldOut) = row.split('\t')
+                heldOut.split('|').map { IntentKind.valueOf(label) to it }
+            }
+        var correct = 0
+        val engine = FixedEngine(IntentKind.UNKNOWN)
+        for ((expected, phrase) in samples) {
+            val core = benchmarkCommander(IntentMode.CLASSIC, expected)
+            core.heardWithNeural("Коммандер $phrase", 10, engine)
+            val trace = core.state.value.lastCommand ?: continue
+            val action = trace.outcome.startsWith("Выполнено") || trace.outcome.startsWith("Ожидается подтверждение")
+            if (!action) continue
+            assertTrue(expected != IntentKind.UNKNOWN, "False action: $phrase → $trace")
+            assertEquals(expected, trace.classic?.let(IntentKind::of), "Wrong action: $phrase")
+            correct++
+        }
+        assertEquals(0, engine.calls)
+        assertEquals(230, samples.size)
+        // This is a hard paraphrase corpus. A safe refusal is better than a wrong mutation.
+        assertTrue(correct >= 10, "Classic lost previously supported actions: $correct")
+    }
+
     @Test
     fun matchesPythonTokenizerAndMeasuresHeldOutRoutes() = runBlocking {
         if (System.getenv("KC_NEURAL_TEST") != "1") return@runBlocking

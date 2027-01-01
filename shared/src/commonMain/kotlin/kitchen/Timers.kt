@@ -18,7 +18,15 @@ data class CookingTimer(
     val heldMs: Long = 0,
     val status: TimerStatus = TimerStatus.RUNNING,
     val recipeId: String? = null,
+    val recipeRunId: String? = null,
+    val recipeStepId: String? = null,
+    val cookingElapsedMs: Long = 0,
+    val cookingAnchorMs: Long = deadlineMs - durationMs,
+    val cookingAnchorWallMs: Long = wallDeadlineMs - durationMs,
 ) {
+    fun cookingElapsed(now: Long): Long = cookingElapsedMs + if (status == TimerStatus.RUNNING)
+        (now - cookingAnchorMs).coerceAtLeast(0) else 0
+
     fun remaining(now: Long): Long = when (status) {
         TimerStatus.RUNNING -> (deadlineMs - now).coerceAtLeast(0)
         TimerStatus.PAUSED -> heldMs
@@ -34,42 +42,67 @@ interface KitchenClock {
 
 interface TimerStore {
     fun load(): List<CookingTimer>
+    fun maxStoredId(): Long = 0L
     fun save(timer: CookingTimer)
     fun delete(id: Long)
 }
 
 class TimerEngine(private val clock: KitchenClock, private val store: TimerStore) {
     private val timers = store.load().associateByTo(linkedMapOf(), CookingTimer::id)
-    private var nextId = (timers.keys.maxOrNull() ?: 0) + 1
+    private var retryAt: Long? = null
+    private var nextId = maxOf(timers.keys.maxOrNull() ?: 0, store.maxStoredId()) + 1
 
     init {
         timers.values.toList().filter { it.boot != clock.boot && it.status == TimerStatus.RUNNING }
             .forEach { timer ->
                 val remaining = (timer.wallDeadlineMs - clock.wall()).coerceIn(0, timer.durationMs)
-                put(timer.copy(boot = clock.boot, deadlineMs = clock.elapsed() + remaining))
+                put(timer.copy(boot = clock.boot, deadlineMs = clock.elapsed() + remaining,
+                    cookingElapsedMs = timer.cookingElapsedMs +
+                        (clock.wall() - timer.cookingAnchorWallMs).coerceAtLeast(0),
+                    cookingAnchorMs = clock.elapsed(), cookingAnchorWallMs = clock.wall()))
             }
     }
 
     fun active() = timers.values.filter { it.status == TimerStatus.RUNNING || it.status == TimerStatus.PAUSED }
-    fun due() = active().filter { it.status == TimerStatus.RUNNING && it.remaining(clock.elapsed()) == 0L }
-        .map { remove(it, TimerStatus.COMPLETED) }
-    fun nextDeadline() = active().filter { it.status == TimerStatus.RUNNING }.minOfOrNull { it.deadlineMs }
+    /** Completion is durable until the delivery adapter has posted its alert. */
+    fun due(): List<CookingTimer> {
+        active().filter { it.remaining(clock.elapsed()) == 0L }
+            .forEach { put(it.copy(status = TimerStatus.COMPLETED)) }
+        val completed = timers.values.filter { it.status == TimerStatus.COMPLETED }
+        if (completed.isNotEmpty() && (retryAt == null || retryAt!! <= clock.elapsed())) retryAt = clock.elapsed() + 5000
+        return completed
+    }
+    fun acknowledgeDelivery(id: Long) {
+        timers[id]?.takeIf { it.status == TimerStatus.COMPLETED }?.let { remove(it, TimerStatus.COMPLETED) }
+        if (timers.values.none { it.status == TimerStatus.COMPLETED }) retryAt = null
+    }
+    fun get(id: Long) = timers[id]
+    fun forRecipeStep(runId: String, stepId: String) = timers.values.firstOrNull {
+        it.recipeRunId == runId && it.recipeStepId == stepId
+    }
+    fun nextDeadline(): Long? = listOfNotNull(
+        active().filter { it.status == TimerStatus.RUNNING }.minOfOrNull { it.deadlineMs },
+        if (timers.values.any { it.status == TimerStatus.COMPLETED }) retryAt ?: clock.elapsed() else null,
+    ).minOrNull()
 
-    fun start(name: String, seconds: Long, recipeId: String? = null): CookingTimer {
+    fun start(name: String, seconds: Long, recipeId: String? = null,
+              recipeRunId: String? = null, recipeStepId: String? = null): CookingTimer {
         require(seconds in 1..86400 && name.isNotBlank())
         val duration = seconds * 1000
         return put(CookingTimer(nextId++, name, duration, clock.wall(), clock.elapsed() + duration,
-            clock.wall() + duration, clock.boot, recipeId = recipeId))
+            clock.wall() + duration, clock.boot, recipeId = recipeId,
+            recipeRunId = recipeRunId, recipeStepId = recipeStepId,
+            cookingAnchorMs = clock.elapsed(), cookingAnchorWallMs = clock.wall()))
     }
 
     fun change(timer: CookingTimer, action: Command.Action, seconds: Long): CookingTimer {
         val remaining = timer.remaining(clock.elapsed())
         return when (action) {
             Command.Action.PAUSE -> if (timer.status == TimerStatus.RUNNING)
-                put(timer.copy(status = TimerStatus.PAUSED, heldMs = remaining)) else timer
+                put(timer.copy(status = TimerStatus.PAUSED, heldMs = remaining, cookingElapsedMs = timer.cookingElapsed(clock.elapsed()))) else timer
             Command.Action.RESUME -> if (timer.status == TimerStatus.PAUSED)
                 schedule(timer, remaining, TimerStatus.RUNNING) else timer
-            Command.Action.RESET -> schedule(timer.copy(durationMs = timer.originalMs), timer.originalMs, timer.status)
+            Command.Action.RESET -> schedule(timer.copy(durationMs = timer.originalMs), timer.originalMs, timer.status, resetCooking = true)
             Command.Action.SET -> {
                 require(seconds in 1..86400)
                 val duration = seconds * 1000
@@ -85,9 +118,11 @@ class TimerEngine(private val clock: KitchenClock, private val store: TimerStore
         }
     }
 
-    private fun schedule(timer: CookingTimer, remaining: Long, status: TimerStatus) =
+    private fun schedule(timer: CookingTimer, remaining: Long, status: TimerStatus, resetCooking: Boolean = false) =
         put(timer.copy(deadlineMs = clock.elapsed() + remaining, wallDeadlineMs = clock.wall() + remaining,
-            heldMs = remaining, status = status, boot = clock.boot))
+            heldMs = remaining, status = if (remaining == 0L) TimerStatus.COMPLETED else status, boot = clock.boot,
+            cookingElapsedMs = if (resetCooking) 0 else timer.cookingElapsed(clock.elapsed()),
+            cookingAnchorMs = clock.elapsed(), cookingAnchorWallMs = clock.wall()))
 
     private fun put(timer: CookingTimer): CookingTimer {
         store.save(timer)

@@ -4,7 +4,12 @@ apk=${1:?Usage: verify-apk.sh path/to/apk}
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
 tools="$sdk/build-tools/35.0.0"
 test -x "$tools/apksigner"
-"$tools/apksigner" verify --verbose --print-certs "$apk"
+signature=$("$tools/apksigner" verify --verbose --print-certs "$apk")
+printf '%s\n' "$signature"
+if [[ -n ${KC_EXPECTED_CERT_SHA256:-} ]]; then
+    actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$signature" | tr '[:upper:]' '[:lower:]')
+    test "$actual" = "$(tr '[:upper:]' '[:lower:]' <<< "$KC_EXPECTED_CERT_SHA256")"
+fi
 "$tools/zipalign" -c -P 16 4 "$apk"
 badging=$("$tools/aapt2" dump badging "$apk")
 grep -F "package: name='io.github.canislegatus.kitchencommander'" <<< "$badging"
@@ -28,7 +33,18 @@ done
 # Verify that Android's dynamic linker can match every versioned ONNX import.
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-unzip -q "$apk" 'lib/arm64-v8a/libonnxruntime*.so' -d "$scratch"
+unzip -q "$apk" 'lib/arm64-v8a/*.so' -d "$scratch"
+# ZIP alignment alone does not establish native ELF page-size compatibility.
+for elf in "$scratch"/lib/arm64-v8a/*.so; do
+    alignments=$(readelf -lW "$elf" | awk '/^[[:space:]]*LOAD[[:space:]]/{print $NF}')
+    test -n "$alignments"
+    while IFS= read -r alignment; do
+        if (( alignment < 16384 )); then
+            echo "ELF not 16 KiB aligned: $elf ($alignment)" >&2
+            exit 1
+        fi
+    done <<< "$alignments"
+done
 native="$scratch/lib/arm64-v8a"
 imports=$(readelf --dyn-syms --wide "$native/libonnxruntime4j_jni.so" |
     awk '$7 == "UND" && $8 ~ /^Ort.*@VERS_/ {print $8}' | sort)

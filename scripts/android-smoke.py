@@ -13,6 +13,23 @@ activity = f"{package}/kitchen.android.MainActivity"
 output = pathlib.Path(sys.argv[2])
 output.mkdir(parents=True, exist_ok=True)
 inject_audio = os.environ.get("KC_EMULATOR_AUDIO") == "1"
+soak_minutes = max(0, min(60, int(os.environ.get("KC_EMULATOR_SOAK_MINUTES", "0"))))
+
+def voice_events(fragment):
+    return adb("logcat", "-d", "-s", "KitchenCommander:D").count(fragment)
+
+def command_and_resume(index, require_timer=True):
+    started = voice_events("Voice command started a timer with the screen off")
+    completed = voice_events("Voice response finished")
+    resumed = voice_events("Voice capture resumed")
+    inject(index)
+    if require_timer:
+        until(lambda: voice_events("Voice command started a timer with the screen off") > started,
+              timeout=45, description=f"new timer from fixture {index} while locked")
+    until(lambda: voice_events("Voice response finished") > completed, timeout=60, description="voice response completed")
+    until(lambda: voice_events("Voice capture resumed") > resumed, timeout=30, description="valid microphone frames after response")
+    assert foreground()
+
 
 def inject(index):
     subprocess.run([sys.executable, "scripts/emulator-microphone.py",
@@ -120,7 +137,7 @@ try:
         print("PASS: wake-word test recognized the injected phrase")
     tap("Кухня")
     create("Pasta", "Секунды", 90)
-    create("Dumplings", "Минуты", 10)
+    create("Dumplings", "Минуты", max(10, soak_minutes + 10))
     tap("Начать сессию")
     until(foreground)
     text("Слушаю слово активации", timeout=75)
@@ -141,27 +158,26 @@ try:
             timeout=25, description="PCM frames from the microphone with the display off",
         )
         if inject_audio:
-            def voice_timer_started():
-                return "Voice command started a timer with the screen off" in adb(
-                    "logcat", "-d", "-s", "KitchenCommander:D")
-
-            for attempt in range(2):
-                inject(0)
-                try:
-                    until(voice_timer_started, timeout=16, description="a new voice timer while the screen is off")
-                    break
-                except RuntimeError:
-                    if attempt == 1:
-                        raise
-        until(lambda: "timer-" in adb("shell", "dumpsys", "notification"), timeout=110)
+            # No retry: a dropped first command is a failure, not a pass.
+            command_and_resume(0)
+            command_and_resume(1)
+            print("PASS: two independent commands and resumption after each TTS while locked")
+            end_soak = time.monotonic() + 60 * soak_minutes
+            while time.monotonic() < end_soak:
+                time.sleep(min(60, max(0, end_soak - time.monotonic())))
+                command_and_resume(3, require_timer=False)
+        until(lambda: package in adb("shell", "dumpsys", "notification") and
+              "timer-" in adb("shell", "dumpsys", "notification"), timeout=110,
+              description="timer notification in locked background")
         assert foreground()
     finally:
         adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
         adb("shell", "wm", "dismiss-keyguard")
     adb("shell", "am", "start", "-W", "-n", activity)
     if inject_audio:
-        text("Макароны")
-        print("PASS: voice command created a timer with the screen off")
+        if soak_minutes < 8:
+            text("Пельмени")
+        print("PASS: voice commands created independent timers with the screen off")
     tap("Завершить сессию")
     until(lambda: not foreground())
     text("Микрофон выключен")

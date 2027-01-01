@@ -6,16 +6,52 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      publish:
+        description: Publish the reviewed release request from main
+        type: boolean
+        default: false
       inject_audio:
         description: Send speech through the emulator's virtual microphone
         type: boolean
         default: true
+      soak_minutes:
+        description: Optional additional locked-screen voice soak (minutes, max 60; 0 skips)
+        type: number
+        default: 0
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      sign: ${{ steps.plan.outputs.sign }}
+      publish: ${{ steps.plan.outputs.publish }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release plan
+        id: plan
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          MANUAL_PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.publish || false }}
+        run: |
+          set -euo pipefail
+          python3 scripts/test-release-plan.py
+          export REQUEST_CHANGED=false
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ && "$BEFORE_SHA" != 0000000000000000000000000000000000000000 ]]; then
+            if ! git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- release-request.json; then
+              export REQUEST_CHANGED=true
+            fi
+          fi
+          python3 scripts/release-plan.py
+
   build:
+    needs: plan
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,12 +73,12 @@ jobs:
           KC_NEURAL_TEST=1 KC_VOICE_PYTHON="$(command -v python)" ./gradlew :shared:jvmTest :app:lintRelease
       - name: Build and verify APK
         env:
-          TAG_BUILD: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          SIGN_BUILD: ${{ needs.plan.outputs.sign }}
           KC_KEYSTORE_BASE64: ${{ secrets.KC_KEYSTORE_BASE64 }}
           KC_STORE_PASSWORD: ${{ secrets.KC_STORE_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ "$TAG_BUILD" = true ]; then
+          if [ "$SIGN_BUILD" = true ]; then
             test -n "$KC_KEYSTORE_BASE64" && test -n "$KC_STORE_PASSWORD"
             export KC_KEYSTORE="$RUNNER_TEMP/kitchen-release.p12"
             export KC_KEY_ALIAS=kitchen
@@ -52,10 +88,14 @@ jobs:
             printf '%s' "$KC_KEYSTORE_BASE64" | base64 -d > "$KC_KEYSTORE"
           fi
           ./gradlew :app:assembleRelease
+          if [ "$SIGN_BUILD" = true ]; then
+            # Existing release certificate (public fingerprint; not key material).
+            export KC_EXPECTED_CERT_SHA256=63343861c0094264305df577b28fb3d126c2a576bbdf63dd8af5fe5f925bd5b8
+          fi
           scripts/verify-apk.sh app/build/outputs/apk/release/app-release.apk
           mkdir -p dist
           version="v$(sed -n 's/^kitchenVersionName=//p' gradle.properties)"
-          if [ "$TAG_BUILD" = true ]; then
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             test "$GITHUB_REF_NAME" = "$version"
           fi
           apk="Kitchen-Commander-$version-android-arm64.apk"
@@ -78,7 +118,7 @@ jobs:
           include-hidden-files: true
 
   device:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    needs: plan
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,6 +140,7 @@ jobs:
           KC_VOICE_PYTHON="$(command -v python)" ./gradlew :shared:jvmTest
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
+          KC_EMULATOR_SOAK_MINUTES: ${{ github.event_name == 'workflow_dispatch' && inputs.soak_minutes || 0 }}
           KC_EMULATOR_AUDIO: ${{ (github.event_name != 'workflow_dispatch' || inputs.inject_audio) && '1' || '0' }}
         with:
           api-level: 35
@@ -116,8 +157,8 @@ jobs:
           path: device-results/
 
   publish:
-    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
-    needs: build
+    if: ${{ needs.plan.outputs.publish == 'true' }}
+    needs: [plan, build, device]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -133,14 +174,18 @@ jobs:
       - name: Publish Android release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
         run: |
           set -euo pipefail
           (cd dist && sha256sum --check ./*.sha256)
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" dist/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" --verify-tag \
-              --title "Kitchen Commander $GITHUB_REF_NAME" \
-              --notes-from-tag \
-              dist/*
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if target=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha 2>/dev/null); then
+            [[ "$target" == "$GITHUB_SHA" ]] || { echo "Existing tag points to another commit" >&2; exit 1; }
           fi
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; preserving its assets."
+            exit 0
+          fi
+          gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" \
+            --repo "$GITHUB_REPOSITORY" --title "Kitchen Commander $RELEASE_TAG" \
+            --notes "Verified ARM64 build from $GITHUB_SHA. See CHANGELOG.md." dist/*

@@ -4,6 +4,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.res.AssetManager
+import android.os.SystemClock
 import android.util.Log
 import kitchen.Calibration
 import kitchen.IntentContext
@@ -45,6 +46,16 @@ internal class AndroidNeuralEngine(
     private var runtime: Runtime? = null
     private var keepLoaded = false
     private var failed = false
+    private var failures = 0
+    private var retryAt = 0L
+    private var permanentFailure = false
+
+    private fun resetFailure() {
+        failed = false
+        failures = 0
+        retryAt = 0L
+        permanentFailure = false
+    }
 
     fun publishStatus() {
         status(if (metadata.isSuccess) ModelStatus.READY else ModelStatus.UNAVAILABLE,
@@ -54,7 +65,7 @@ internal class AndroidNeuralEngine(
     fun retain(value: Boolean) {
         if (value == keepLoaded) return
         keepLoaded = value
-        failed = false
+        resetFailure()
         scope.launch {
             lock.withLock {
                 if (keepLoaded && !failed && runtime == null) load()
@@ -68,7 +79,8 @@ internal class AndroidNeuralEngine(
     }
 
     private suspend fun load(): Runtime? {
-        if (metadata.isFailure || failed) return null
+        if (metadata.isFailure || permanentFailure || SystemClock.elapsedRealtime() < retryAt) return null
+        failed = false
         status(ModelStatus.LOADING)
         return try {
             // Transfer native ownership before a cancellation can drop the result.
@@ -91,6 +103,10 @@ internal class AndroidNeuralEngine(
 
     private fun error(failure: Throwable): Runtime? {
         failed = true
+        failures = (failures + 1).coerceAtMost(5)
+        permanentFailure = failure is LinkageError
+        val delayMillis = if (failure is OutOfMemoryError) 60_000L else 5_000L
+        retryAt = SystemClock.elapsedRealtime() + (delayMillis * (1 shl (failures - 1))).coerceAtMost(300_000L)
         Log.w("KitchenCommander", "RuBERT runtime error", failure)
         status(ModelStatus.UNAVAILABLE, failure.localizedMessage ?: failure.javaClass.simpleName)
         return null
@@ -99,7 +115,9 @@ internal class AndroidNeuralEngine(
     private suspend fun release() {
         val owned = runtime ?: return
         runtime = null
-        withContext(NonCancellable + Dispatchers.IO) { owned.session.close() }
+        withContext(NonCancellable + Dispatchers.IO) {
+            runCatching { owned.session.close() }.onFailure { Log.w("KitchenCommander", "RuBERT close failed", it) }
+        }
         if (!failed) status(ModelStatus.READY)
     }
 
@@ -109,12 +127,14 @@ internal class AndroidNeuralEngine(
                 val engine = runtime ?: load() ?: return@withLock unavailable()
                 currentCoroutineContext().ensureActive()
                 started()
-                withContext(Dispatchers.IO) {
+                val decision = withContext(Dispatchers.IO) {
                     val timer = TimeSource.Monotonic.markNow()
                     val vector = engine.embed(phrase)
                     engine.classifier.decide(phrase, vector, context)
                         .copy(milliseconds = timer.elapsedNow().inWholeMilliseconds)
                 }
+                resetFailure()
+                decision
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

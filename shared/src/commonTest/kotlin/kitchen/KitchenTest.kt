@@ -133,6 +133,7 @@ class KitchenTest {
         assertEquals(120_000, reset.remaining(clock.elapsed))
         clock.advance(120_000)
         assertEquals(listOf(pasta.id), timers.due().map(CookingTimer::id))
+        timers.acknowledgeDelivery(pasta.id)
         assertTrue(timers.due().isEmpty())
         timers.change(timers.active().single(), Command.Action.CANCEL, 0)
         assertTrue(store.load().isEmpty())
@@ -146,6 +147,8 @@ class KitchenTest {
         val second = engine.start("Б", 5)
         clock.advance(5000)
         assertEquals(listOf(first.id, second.id), engine.due().map(CookingTimer::id))
+        engine.acknowledgeDelivery(first.id)
+        engine.acknowledgeDelivery(second.id)
         assertNull(engine.nextDeadline())
     }
 
@@ -170,6 +173,7 @@ class KitchenTest {
         assertFalse(engine.confirm())
         clock.advance(4000)
         assertEquals(unrelated.id, timers.due().single().also(engine::timerEnded).id)
+        timers.acknowledgeDelivery(unrelated.id)
         assertEquals("Перемешай", engine.progress()?.nextMessage)
         engine.tick()
         assertFalse("Перемешай" in phrases)
