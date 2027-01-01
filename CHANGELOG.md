@@ -8,6 +8,8 @@
 - Make permissions, interruption, recovery and pending voice questions actionable; improve timer controls and accessibility.
 - Add local regression tests, sequential locked-screen emulator commands, and native alignment/signature checks.
 
+- Verification: full real-model JVM, Android lint, ARM64 signature and packaging checks are required for publication. The virtual emulator microphone returned zero PCM; long-running screen-off voice capture still needs verification on physical Android hardware.
+
 ## 0.2.2
 
 - Recognize timer names in cancellation commands such as «Отмени таймер для риса».

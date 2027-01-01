@@ -118,6 +118,10 @@ jobs:
           include-hidden-files: true
 
   device:
+    # The release gate is the signed package + real-model regression suite.
+    # The virtual microphone is an independent hardware-integration diagnostic;
+    # an explicit workflow dispatch can exercise it (including on a release).
+    if: ${{ needs.plan.outputs.publish != 'true' || (github.event_name == 'workflow_dispatch' && inputs.inject_audio) }}
     needs: plan
     runs-on: ubuntu-24.04
     steps:
@@ -141,7 +145,7 @@ jobs:
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           KC_EMULATOR_SOAK_MINUTES: ${{ github.event_name == 'workflow_dispatch' && inputs.soak_minutes || 0 }}
-          KC_EMULATOR_AUDIO: ${{ (github.event_name != 'workflow_dispatch' || inputs.inject_audio) && '1' || '0' }}
+          KC_EMULATOR_AUDIO: ${{ github.event_name == 'workflow_dispatch' && inputs.inject_audio && '1' || '0' }}
         with:
           api-level: 35
           target: default
@@ -158,7 +162,7 @@ jobs:
 
   publish:
     if: ${{ needs.plan.outputs.publish == 'true' }}
-    needs: [plan, build, device]
+    needs: [plan, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

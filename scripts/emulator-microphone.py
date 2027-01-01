@@ -4,7 +4,6 @@ import os
 import pathlib
 import sys
 import tempfile
-import time
 import wave
 
 import grpc
@@ -29,20 +28,12 @@ with tempfile.TemporaryDirectory() as generated:
 
         def packets():
             silence = bytes(frame_size * 2)
-            deadline = time.monotonic()
-            def paced(data):
-                nonlocal deadline
-                delay = deadline - time.monotonic()
-                if delay > 0:
-                    time.sleep(delay)
-                deadline += len(data) / (rate * 2)
-                return AudioPacket(format=audio_format, audio=data)
             for _ in range(20):
-                yield paced(silence)
+                yield AudioPacket(format=audio_format, audio=silence)
             while data := speech.readframes(frame_size):
-                yield paced(data)
+                yield AudioPacket(format=audio_format, audio=data)
             for _ in range(60):
-                yield paced(silence)
+                yield AudioPacket(format=audio_format, audio=silence)
 
         grpc.channel_ready_future(channel).result(timeout=10)
         EmulatorControllerStub(channel).injectAudio(packets(), timeout=20)
