@@ -526,6 +526,9 @@ class KitchenSession : Service() {
                     floats[i] = pcm[i] / 32768f
                     energy += floats[i] * floats[i]
                 }
+                if (BuildConfig.DEBUG && screenOff && !evidence.hasSignal && energy > 0f) {
+                    Log.d("KitchenCommander", "Voice PCM signal available while locked")
+                }
                 evidence.signal(capturedAt, energy > 0f)
                 if (evidence.uncertain(capturedAt)) {
                     throw AudioFailure("Нет сигнала PCM после блокировки; возможна системная блокировка")
@@ -558,32 +561,7 @@ class KitchenSession : Service() {
                     val speechStartedAt = (capturedAt - elapsedSinceSpeechStarted).coerceAtLeast(startedRecordingAt)
                     val input = lookback.before(speechStartSample, PRE_ROLL) + speech.samples
                     val samples = if (speech.samples.size < RATE) input.copyOf(input.size + SHORT_ASR_TAIL) else input
-                    val hints = core.state.value.recognitionHints()
-                    drainDuringInference(recorder, spill) {
-                        val stream = if (hints.isEmpty()) asr.createStream() else asr.createStream(hints.joinToString("/"))
-                        val text = try {
-                            stream.acceptWaveform(samples, RATE)
-                            asr.decode(stream)
-                            asr.getResult(stream).text
-                        } finally {
-                            stream.release()
-                        }
-                        withContext(Dispatchers.Main.immediate) {
-                            if (app.session === this@KitchenSession) {
-                                core.voice(VoiceState.PROCESSING)
-                                if (core.receivedWakeTest(text, speechStartedAt)) {
-                                    app.handler.removeCallbacks(wakeTestTimeout)
-                                    if (testOnly) stopSelf()
-                                } else if (!testOnly && core.state.value.wakeTest?.active != true) {
-                                    val timerCount = core.state.value.timers.size
-                                    core.heardWithNeural(text, speechStartedAt, app.neural)
-                                    if (BuildConfig.DEBUG && !power.isInteractive && core.state.value.timers.size > timerCount) {
-                                        Log.d("KitchenCommander", "Voice command started a timer with the screen off")
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    processCapturedSpeech(asr, recorder, spill, samples, speechStartedAt)
                     if (spill.overflowed) {
                         // Never interpret a segment assembled across discarded PCM.
                         spill.lastCapturedAt?.let(evidence::frameArrived)
@@ -608,6 +586,38 @@ class KitchenSession : Service() {
         }
     }
 
+    private suspend fun processCapturedSpeech(
+        asr: OfflineRecognizer, recorder: AudioRecord, spill: CaptureSpill,
+        samples: FloatArray, speechStartedAt: Long,
+    ) {
+        val hints = core.state.value.recognitionHints()
+        drainDuringInference(recorder, spill) {
+            val stream = if (hints.isEmpty()) asr.createStream() else asr.createStream(hints.joinToString("/"))
+            val text = try {
+                stream.acceptWaveform(samples, RATE)
+                asr.decode(stream)
+                asr.getResult(stream).text
+            } finally {
+                stream.release()
+            }
+            withContext(Dispatchers.Main.immediate) {
+                if (app.session === this@KitchenSession) {
+                    core.voice(VoiceState.PROCESSING)
+                    if (core.receivedWakeTest(text, speechStartedAt)) {
+                        app.handler.removeCallbacks(wakeTestTimeout)
+                        if (testOnly) stopSelf()
+                    } else if (!testOnly && core.state.value.wakeTest?.active != true) {
+                        val timerCount = core.state.value.timers.size
+                        core.heardWithNeural(text, speechStartedAt, app.neural)
+                        if (BuildConfig.DEBUG && !power.isInteractive && core.state.value.timers.size > timerCount) {
+                            Log.d("KitchenCommander", "Voice command started a timer with the screen off")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /** The caller owns the recorder. Only the child reads until joined; the main capture
      * loop is suspended while decoding and analyzing. A short in-memory spill preserves
      * speech arriving during inference, not during deliberate half-duplex playback. */
@@ -627,7 +637,7 @@ class KitchenSession : Service() {
             try { consume() } finally { withContext(NonCancellable) { reader.cancelAndJoin() } }
         }
 
-    private inline fun <T> audioOperation(message: String, operation: () -> T): T = try {
+    private fun <T> audioOperation(message: String, operation: () -> T): T = try {
         operation()
     } catch (e: RuntimeException) {
         throw AudioFailure(message, e)
